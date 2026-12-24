@@ -1,0 +1,15 @@
+# Build products
+.build/
+.swiftpm/
+DerivedData/
+*.xcresult
+*.trace
+
+# Xcode per-user state
+xcuserdata/
+*.xcuserstate
+
+# Local signing overrides
+Config/Local.xcconfig
+
+.DS_Store
