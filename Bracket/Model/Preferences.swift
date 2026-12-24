@@ -1,0 +1,46 @@
+import BracketCore
+import Foundation
+
+/// Keys for preferences, and what they're set to.
+nonisolated enum Preferences {
+    static let indentKey = "Indent"
+    /// Whether `format` in a schema is enforced; on unless turned off.
+    static let checksFormatsKey = "ChecksFormats"
+
+    static var indent: JSONFormatter.Indent {
+        UserDefaults.standard.string(forKey: indentKey).flatMap(JSONFormatter.Indent.init) ?? .twoSpaces
+    }
+
+    /// Read with `bool(forKey:)`, which also understands a launch argument's "NO".
+    static var checksFormats: Bool {
+        UserDefaults.standard.object(forKey: checksFormatsKey) == nil || UserDefaults.standard.bool(forKey: checksFormatsKey)
+    }
+}
+
+extension JSONFormatter.Indent {
+    var title: String {
+        switch self {
+        case .twoSpaces: String(localized: "2 Spaces")
+        case .fourSpaces: String(localized: "4 Spaces")
+        case .tab: String(localized: "Tab")
+        }
+    }
+}
+
+/// What Bracket does with documents too big to treat like the rest. Measurements are in
+/// docs/decisions/0003-editing-and-large-files.md.
+nonisolated enum Limits {
+    /// The most text Bracket edits as text, in bytes. Bigger documents are shown as text and edited
+    /// as a tree.
+    #if os(macOS)
+    static let editorSize = 50_000_000
+    #else
+    static let editorSize = 5_000_000
+    #endif
+    /// The longest line it edits as text. Text systems lay out a line all at once.
+    static let editorLine = 50_000
+    /// The longest line it colors, in characters. Each change to a line colors it again.
+    static let coloredLine = 5_000
+    /// The biggest document validated without being asked.
+    static let automaticValidation = 5_000_000
+}

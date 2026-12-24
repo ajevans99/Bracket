@@ -1,0 +1,48 @@
+// Settings for the Bracket app target.
+
+PRODUCT_NAME = Bracket
+PRODUCT_BUNDLE_IDENTIFIER = $(BRACKET_BUNDLE_IDENTIFIER)
+
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_FILE = Config/Bracket-Info.plist
+INFOPLIST_KEY_CFBundleDisplayName = Bracket
+INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.developer-tools
+INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO
+INFOPLIST_KEY_NSHumanReadableCopyright = Copyright © 2026 Bracket contributors. Released under the MIT License.
+
+// The Mac app is sandboxed and uses the hardened runtime. It opens only files people choose, and
+// has no network access: schemas that refer to others on the web aren't downloaded.
+ENABLE_APP_SANDBOX[sdk=macosx*] = YES
+ENABLE_USER_SELECTED_FILES[sdk=macosx*] = readwrite
+ENABLE_HARDENED_RUNTIME[sdk=macosx*] = YES
+// Adds what has no build setting: security-scoped bookmarks, so the schema attached to a document
+// can be read again the next time it's opened.
+CODE_SIGN_ENTITLEMENTS[sdk=macosx*] = Config/Bracket.entitlements
+
+// iPhone, iPad and Apple Vision Pro: edit documents in place, in Files.
+INFOPLIST_KEY_UISupportsDocumentBrowser = YES
+INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES
+INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
+// visionOS doesn't take Icon Composer files, only an image stack.
+ASSETCATALOG_COMPILER_APPICON_NAME[sdk=xr*] = AppIconVision
+ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor
+// Paler, to show on glass.
+ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME[sdk=xr*] = AccentColorVision
+ENABLE_PREVIEWS = YES
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks
+LD_RUNPATH_SEARCH_PATHS[sdk=macosx*] = $(inherited) @executable_path/../Frameworks
+
+SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor
+SWIFT_APPROACHABLE_CONCURRENCY = YES
+SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES
+SWIFT_EMIT_LOC_STRINGS = YES
+STRING_CATALOG_GENERATE_SYMBOLS = YES
+
+// Signing comes last so Local.xcconfig can override anything above.
+#include "Signing.xcconfig"

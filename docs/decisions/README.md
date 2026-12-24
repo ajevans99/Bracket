@@ -1,0 +1,12 @@
+# Decisions
+
+Why Bracket works the way it does. Each record covers one choice: what led to it, what was decided,
+and what follows. When a decision changes, add a record that replaces it.
+
+| Record | Decision |
+|---|---|
+| [0001](0001-engine-and-positions.md) | Parse with our own engine, which knows where every value is |
+| [0002](0002-validation.md) | Validate with swift-json-schema, one run at a time |
+| [0003](0003-editing-and-large-files.md) | One text per document, and limits on editing it as text |
+| [0004](0004-schemas-and-references.md) | Draft 2020-12 only, and never go online |
+| [0005](0005-one-app-on-every-platform.md) | One target for every platform, with AppKit and UIKit where they count |

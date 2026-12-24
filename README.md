@@ -1,8 +1,129 @@
 # Bracket
 
-A native JSON and JSON Schema app for Mac, iPhone, iPad, and Apple Vision Pro. It's in early
-development.
-
-Bracket is built on [swift-json-schema](https://github.com/ajevans99/swift-json-schema), and it's a
-companion to [Tablet](https://github.com/ajevans99/Tablet), a SQLite browser. Open source under the
+A native JSON and JSON Schema app for Mac, iPhone, iPad, and Apple Vision Pro. Open source under the
 [MIT License](LICENSE).
+
+Bracket opens JSON files of any size as text or as a tree, edits and saves them, and checks them
+against a JSON Schema as you type. It's built with SwiftUI's 2027 document API and
+[swift-json-schema](https://github.com/ajevans99/swift-json-schema). It's a companion to
+[Tablet](https://github.com/ajevans99/Tablet), a SQLite browser.
+
+> **Status:** Version 0.1 is in development, and there are no downloads yet. To try it,
+> [build it from source](#build-run-and-test). [docs/decisions](docs/decisions/README.md) explains
+> how it works and why.
+
+## Documents
+
+- **Text and tree.** Choose View > Text (⌘1) or View > Tree (⌘2). Both edit the same document, and
+  the value you select in one stays selected in the other.
+- **Open** a file, drag one in, or choose File > New from Clipboard (⌥⌘N) to start from JSON you've
+  copied. Bracket saves files in the encoding they came in, and leaves the layout of what you don't
+  edit alone.
+- **Edit in the tree.** Select a value and change its key, type, or value in the inspector (⌃⌘I).
+  Control-click a row to add, duplicate, or delete. Numbers keep the digits you typed, however many
+  there are.
+- **Format** (⌃⇧I), **Minify** (⌃⇧M), and **Sort Keys** (⌃⇧S) are in the JSON menu. Undo reverts each
+  in one step.
+- **Jump To** (⌘K) finds a key anywhere in the document, or goes to a path such as
+  `items[2].price`.
+- **Copy Path** (⇧⌘C) copies where a value is, as `customer.email`. **Copy JSON Pointer** (⌥⌘C) copies
+  the same place as `/customer/email`.
+- **Compare** a document with another file in File > Compare With…. Bracket lists the values that
+  were added, removed, or changed, and ignores layout and the order of keys.
+- **Mistakes in the JSON** are marked where they are, with what's expected there. Bracket also warns
+  about a key that's repeated in the same object, because most software keeps only the last one.
+
+## JSON Schema
+
+- **Attach a schema** in the sidebar or with JSON > Attach Schema…. Bracket remembers it for next
+  time, and checks the document again when the schema's file changes.
+- **Problems** are marked in the text and the tree, and listed in the sidebar. Click one to select
+  the value. The inspector shows the rule it broke, and Show Rule in Schema opens the schema there.
+- **Read a schema as an outline** with its types, descriptions, and requirements. Open a schema by
+  itself, or select the attached one in the sidebar.
+- **Check a schema** by opening it. Bracket checks it against its own rules, and finds references
+  that lead nowhere.
+- **Draft a schema** from a document with JSON > Draft Schema from Document…. It's a starting point:
+  the sample shows what's there, not what's allowed.
+
+Bracket validates with JSON Schema Draft 2020-12, which it also assumes for a schema that doesn't
+name a version. It shows schemas written for other versions as outlines, and says that it can't
+validate with them.
+
+References within a schema are followed. References to other files or the web aren't: Bracket never
+goes online, and says so instead of guessing.
+
+## Large files
+
+Bracket parses files off the main thread and builds rows only for what's on screen.
+
+| On a Mac with Apple silicon | 100 MB, 6.5 million values |
+|---|---|
+| Parse | 0.2 s |
+| Format | 0.3 s |
+| Search | 0.02 s |
+| Compare | 0.3 s |
+| Draft a schema | 5.5 s |
+| Validate | 47 s |
+
+These are times for the engine in a release build. To measure yours, run
+`swift run -c release bracket-bench 100` in `BracketCore`. Parsing that file takes about 650 MB of
+memory.
+
+Some things have limits:
+
+- Text can be edited in documents up to 50 MB on a Mac and 5 MB on other devices. In bigger ones,
+  read the text and edit in the tree.
+- Text with a line longer than 50,000 bytes, such as minified JSON, can be edited after you
+  format it. Lines longer than 5,000 characters aren't colored.
+- Documents over 5 MB are validated when you choose JSON > Validate (⌘B), not as you type.
+- Files must be smaller than 2 GB, and values can be nested 512 deep.
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+|---|---|
+| New from Clipboard | ⌥⌘N |
+| Jump To | ⌘K |
+| Show as text, tree, or outline | ⌘1, ⌘2, ⌘3 |
+| Find in text, or search the tree | ⌘F |
+| Next or previous problem | ⌘' or ⇧⌘' |
+| Validate | ⌘B |
+| Format | ⌃⇧I |
+| Minify | ⌃⇧M |
+| Sort Keys | ⌃⇧S |
+| Copy Path | ⇧⌘C |
+| Copy JSON Pointer | ⌥⌘C |
+| Expand All or Collapse All | ⌥⌘→ or ⌥⌘← |
+| Show or hide the inspector | ⌃⌘I |
+
+They also work with a keyboard connected to iPad, iPhone, or Apple Vision Pro.
+
+## Privacy
+
+Bracket collects nothing and never goes online. On the Mac it runs in the App Sandbox without
+network access, and reads only the files you choose.
+
+## Requirements
+
+macOS 27, iOS 27, iPadOS 27, or visionOS 27. The Mac app needs Apple silicon.
+
+## Build, run, and test
+
+You need Xcode 27. No Apple Developer account is required: the Mac app is signed to run locally.
+
+```sh
+# The Mac app
+xcodebuild -project Bracket.xcodeproj -scheme Bracket -destination 'platform=macOS' \
+  -derivedDataPath .build/DerivedData build
+open .build/DerivedData/Build/Products/Debug/Bracket.app
+
+# iPhone and iPad, or Apple Vision Pro
+xcodebuild -project Bracket.xcodeproj -scheme Bracket \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/DerivedData build
+
+# Engine tests
+cd BracketCore && swift test
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and where code lives.

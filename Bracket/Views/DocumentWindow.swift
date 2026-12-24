@@ -1,0 +1,519 @@
+import BracketCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// A document's window.
+struct DocumentWindow: View {
+    var document: JSONFileDocument
+    #if os(macOS)
+    @Environment(\.openDocument) private var openDocument
+    @Environment(\.newDocument) private var newDocument
+    @Environment(\.dismissWindow) private var dismissWindow
+    #endif
+
+    var body: some View {
+        Group {
+            if let session = document.session {
+                SessionView(session: session)
+            } else if let failure = document.failure {
+                ContentUnavailableView("Couldn’t Open the Document", systemImage: "exclamationmark.triangle", description: Text(failure))
+            } else {
+                ProgressView("Opening…")
+                    .controlSize(.large)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onChange(of: document.configuration.fileURL, initial: true) { _, url in document.session?.fileURL = url }
+        #if os(macOS)
+        .frame(minWidth: 680, minHeight: 400)
+        .onAppear {
+            DocumentOpener.openDocument = openDocument
+            DocumentOpener.register(newDocument)
+            // However the document was opened, the welcome window has done its job.
+            dismissWindow(id: WelcomeWindow.id)
+        }
+        #endif
+    }
+}
+
+/// What's in a document: its outline on the left, the document in the middle, details on the right.
+struct SessionView: View {
+    @Bindable var session: DocumentSession
+    @SceneStorage("ShowsSidebar") private var showsSidebar = true
+    @Environment(\.undoManager) private var undoManager
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    private let isCompact = false
+    #else
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    private var isCompact: Bool { horizontalSizeClass == .compact }
+    #endif
+
+    var body: some View {
+        layout
+            .overlay(alignment: .top) { palette }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.18), value: session.showsPalette)
+            .modifier(SessionModals(session: session, isCompact: isCompact))
+            .focusedSceneValue(\.session, session)
+            .onChange(of: undoManager, initial: true) { _, manager in session.undoManager = manager }
+            .onDisappear { session.close() }
+            .task { showInitialPane() }
+    }
+
+    @ViewBuilder private var layout: some View {
+        if isCompact {
+            // On iPhone the document fills the screen, and the sidebar is a sheet.
+            #if !os(macOS)
+            NavigationStack {
+                detail
+                    .toolbar { toolbarContent }
+                    .toolbarTitleDisplayMode(.inline)
+            }
+            #endif
+        } else {
+            NavigationSplitView(columnVisibility: columnVisibility) {
+                SidebarView(session: session)
+                    .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 400)
+                    #if os(visionOS)
+                .navigationTitle("Navigator")
+                .toolbarTitleDisplayMode(.inline)
+                    #endif
+            } detail: {
+                detail
+                    #if !os(macOS)
+                // On iPad the detail column's bar holds the document's title and controls;
+                // items attached to the whole split view don't appear there. Without a title of
+                // its own, the bar has none until something lays it out again.
+                .navigationTitle((session.fileName as NSString).deletingPathExtension)
+                .toolbar { toolbarContent }
+                // Keeps the document's title at the leading edge, clear of the picker.
+                .toolbarRole(.editor)
+                    #endif
+            }
+            #if os(macOS)
+            .windowSubtitle(subtitle)
+            .toolbar { toolbarContent }
+            #endif
+        }
+    }
+
+    private var detail: some View {
+        DocumentContent(session: session, isCompact: isCompact)
+            .modifier(InspectorPanel(session: session, isSheet: isCompact))
+    }
+
+    @ViewBuilder private var palette: some View {
+        if session.showsPalette {
+            ZStack(alignment: .top) {
+                // A light scrim keeps the glass legible over text; clicking it dismisses.
+                Rectangle()
+                    .fill(.black.opacity(colorSchemeContrast == .increased ? 0.3 : 0.12))
+                    .ignoresSafeArea()
+                    .onTapGesture { session.hidePalette() }
+                    .accessibilityHidden(true)
+                CommandPalette(session: session)
+                    .padding(.top, isCompact ? 12 : 64)
+            }
+        }
+    }
+
+    @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
+        // On iPhone the More menu holds the picker.
+        if !isCompact {
+            ToolbarItem(placement: Self.pickerPlacement) {
+                #if os(macOS)
+                ModePicker(session: session)
+                    .pickerStyle(.segmented)
+                    .labelStyle(.titleOnly)
+                #else
+                // Three titles don't fit beside the sidebar on iPad in portrait.
+                if session.isSchema {
+                    ModePicker(session: session)
+                        .pickerStyle(.segmented)
+                        .labelStyle(.iconOnly)
+                        .frame(width: 150)
+                } else {
+                    ModePicker(session: session)
+                        .pickerStyle(.segmented)
+                        .labelStyle(.titleOnly)
+                        .frame(width: 180)
+                }
+                #endif
+            }
+            #if !os(visionOS)
+            .visibilityPriority(.high)
+            #endif
+            #if !os(iOS)
+            // On iPad it's in the More menu, which leaves room for the picker beside the sidebar.
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    FormatCommands(session: session)
+                } label: {
+                    Label("Format", systemImage: "text.alignleft")
+                } primaryAction: {
+                    session.format(.pretty(Preferences.indent), name: String(localized: "Format"))
+                }
+                .disabled(session.tree == nil || session.subject == .schema)
+                .help("Lay out the JSON with one value on each line (⌃⇧I)")
+            }
+            #endif
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                session.showsInspector.toggle()
+            } label: {
+                Label("Inspector", systemImage: "info.circle")
+            }
+            .help("Show or hide the inspector (⌃⌘I)")
+        }
+        #if !os(macOS)
+        ToolbarItem(placement: .primaryAction) {
+            DocumentMenu(session: session, isCompact: isCompact)
+        }
+        if isCompact, session.editor.isFocused {
+            #if !os(visionOS)
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+            #endif
+            ToolbarItem(placement: .primaryAction) {
+                Button("Done", systemImage: "checkmark") { Platform.releaseKeyboard() }
+                    .prominentToolbarButton()
+            }
+        }
+        #endif
+    }
+
+    /// On iPad, a principal item replaces the bar's title view, where the document's title menu
+    /// still takes taps; with the editor role, secondary actions sit in the center instead.
+    private static var pickerPlacement: ToolbarItemPlacement {
+        #if os(macOS)
+        .principal
+        #else
+        .secondaryAction
+        #endif
+    }
+
+    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding {
+            showsSidebar ? .all : .detailOnly
+        } set: {
+            showsSidebar = $0 != .detailOnly
+        }
+    }
+
+    #if os(macOS)
+    private var subtitle: String {
+        if session.subject == .schema, let schema = session.attached { return schema.name }
+        return session.analysis.source.count.formatted(.byteCount(style: .file))
+    }
+    #endif
+
+    /// Opens what a screenshot asked for.
+    private func showInitialPane() {
+        guard let pane = LaunchOptions.initialPane else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            switch pane {
+            case "palette": session.showPalette()
+            case "navigator": session.showsNavigator = true
+            case "draft": session.showsDraft = true
+            case "settings": session.showsSettings = true
+            case "schema": session.subject = .schema
+            case "compare":
+                let other = SampleDocument.order.replacing("shiped", with: "shipped").replacing("\"gift\": true,\n  ", with: "").replacing("120.0", with: "120")
+                    .replacing("12.25 }", with: "12.25 },\n    { \"sku\": \"SHADE-3\", \"name\": \"Linen shade\", \"quantity\": 1, \"price\": 24.0 }")
+                let model = ComparisonModel(
+                    before: session.analysis.source, beforeName: session.fileName, after: .text(SourceText(other), name: "Order copy.json"))
+                #if os(macOS)
+                openWindow(id: ComparisonWindow.id, value: model.id)
+                #else
+                session.comparison = model
+                #endif
+            case "problem": if let issue = session.issues.dropFirst().first { session.show(issue) }
+            default: break
+            }
+        }
+    }
+}
+
+/// The document as text, a tree or an outline, or the schema attached to it.
+private struct DocumentContent: View {
+    var session: DocumentSession
+    var isCompact: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if session.subject == .document { ReaderBanner(session: session) }
+            ZStack {
+                // The editor stays in the hierarchy whatever else is showing, because it owns the
+                // text and the scroll position.
+                if !session.isReadOnlyText {
+                    editor
+                        .opacity(showsEditor ? 1 : 0)
+                        .allowsHitTesting(showsEditor)
+                        .accessibilityHidden(!showsEditor)
+                }
+                if session.subject == .schema {
+                    AttachedSchemaView(session: session)
+                } else {
+                    switch session.mode {
+                    case .text: if session.isReadOnlyText { TextReader(source: session.analysis.source) }
+                    case .tree: TreeView(session: session)
+                    case .outline: if let outline = session.outline { SchemaOutlineView(outline: outline) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background { ContentBackground().ignoresSafeArea() }
+        .modifier(DocumentStatus(session: session, isCompact: isCompact))
+        .modifier(NoticeOverlay(session: session))
+        .modifier(FileDrop(session: session))
+    }
+
+    private var showsEditor: Bool { session.subject == .document && session.mode == .text }
+
+    private var editor: some View {
+        UnderBars {
+            #if os(macOS)
+            CodeEditor(model: session.editor)
+            #else
+            CodeEditor(model: session.editor, showsLineNumbers: !isCompact)
+            #endif
+        }
+    }
+}
+
+/// Switches between the document's text, its tree and, for a schema, its outline.
+struct ModePicker: View {
+    @Bindable var session: DocumentSession
+
+    var body: some View {
+        if session.subject == .document {
+            Picker("Show", selection: $session.mode) {
+                Label("Text", systemImage: "doc.plaintext").tag(DocumentSession.Mode.text)
+                Label("Tree", systemImage: "list.bullet.indent").tag(DocumentSession.Mode.tree)
+                if session.isSchema {
+                    Label("Outline", systemImage: "list.bullet.rectangle").tag(DocumentSession.Mode.outline)
+                }
+            }
+            .help("Show the document as text or as a tree")
+        } else {
+            Picker("Show", selection: $session.schemaMode) {
+                Label("Outline", systemImage: "list.bullet.rectangle").tag(DocumentSession.Mode.outline)
+                Label("Text", systemImage: "doc.plaintext").tag(DocumentSession.Mode.text)
+            }
+            .help("Show the schema as an outline or as text")
+        }
+    }
+}
+
+/// Why a document's text can't be edited, and what to do about it.
+private struct ReaderBanner: View {
+    var session: DocumentSession
+
+    var body: some View {
+        if session.mode == .text, let reason = session.readerReason {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "lock")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                switch reason {
+                case .size:
+                    Text("Documents over \(Limits.editorSize.formatted(.byteCount(style: .file))) can’t be edited as text. You can change values in the tree.")
+                    Spacer(minLength: 8)
+                    Button("Show Tree") { session.mode = .tree }
+                case .longLine:
+                    Text("This document has a very long line. Format it to edit it as text.")
+                    Spacer(minLength: 8)
+                    Button("Format") { session.format(.pretty(Preferences.indent), name: String(localized: "Format")) }
+                        .disabled(session.tree == nil)
+                }
+            }
+            .font(.callout)
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.bar)
+            .overlay(alignment: .bottom) { VStack(spacing: 0) { Divider() } }
+        }
+    }
+}
+
+/// Files dropped on the document. An empty document takes on a file's text; otherwise the file opens
+/// in a window of its own.
+private struct FileDrop: ViewModifier {
+    var session: DocumentSession
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .dropDestination(for: URL.self) { urls, _ in
+                let files = urls.filter(\.isFileURL)
+                guard let first = files.first else { return false }
+                if session.analysis.isBlank {
+                    session.insertContents(of: first)
+                    return true
+                }
+                #if os(macOS)
+                DocumentOpener.open(files)
+                return true
+                #else
+                session.notify(String(localized: "To validate with a schema, choose Attach Schema."))
+                return false
+                #endif
+            } isTargeted: {
+                isTargeted = $0
+            }
+            .overlay {
+                if isTargeted {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(.tint, lineWidth: 3)
+                        .padding(6)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+/// The alerts, sheets and file panels of a document window, all presented from one place because a
+/// view can present only one at a time.
+private struct SessionModals: ViewModifier {
+    @Bindable var session: DocumentSession
+    var isCompact: Bool
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
+
+    func body(content: Content) -> some View {
+        content
+            .fileImporter(isPresented: isChoosingFile, allowedContentTypes: [.json, .jsonSchema, .text, .data]) { result in
+                guard case .success(let url) = result else { return }
+                fileChosen(url)
+            }
+            .fileDialogMessage(message)
+            .fileDialogConfirmationLabel(session.lastFileRequest == .comparison ? Text("Compare") : Text("Attach"))
+            .sheet(isPresented: $session.showsDraft) { SchemaDraftSheet(session: session) }
+            #if !os(macOS)
+        .sheet(item: $session.comparison) { ComparisonSheet(model: $0) }
+        .sheet(isPresented: $session.showsSettings) { SettingsSheet() }
+        .sheet(isPresented: $session.showsNavigator) { NavigatorSheet(session: session) }
+        // On iPhone the inspector is a sheet: the one `inspector` presents there doesn't show
+        // a navigation bar.
+        .sheet(isPresented: isCompact ? $session.showsInspector : .constant(false)) {
+            InspectorView(session: session, isSheet: true)
+            .presentationDetents([.medium, .large])
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+        // The keyboard and the inspector would cover each other, so whichever came last stays.
+        .onChange(of: session.showsInspector) { _, isShown in
+            if isCompact, isShown { Platform.releaseKeyboard() }
+        }
+        .onChange(of: session.editor.isFocused) { _, isFocused in
+            if isCompact, isFocused { session.showsInspector = false }
+        }
+            #endif
+    }
+
+    private var isChoosingFile: Binding<Bool> {
+        Binding {
+            session.fileRequest != nil
+        } set: { isShown in
+            if !isShown { session.finishFileRequest() }
+        }
+    }
+
+    private var message: Text {
+        switch session.lastFileRequest {
+        case .schema:
+            if let named = session.namedSchema { return Text("Choose a schema for “\(session.fileName)”. It names “\(named)”.") }
+            return Text("Choose a schema to validate “\(session.fileName)” with.")
+        case .comparison: return Text("Choose a file to compare with “\(session.fileName)”.")
+        }
+    }
+
+    private func fileChosen(_ url: URL) {
+        switch session.lastFileRequest {
+        case .schema: session.attachSchema(at: url)
+        case .comparison:
+            let model = ComparisonModel(before: session.fileContents().text, beforeName: session.fileName, after: .file(url))
+            #if os(macOS)
+            openWindow(id: ComparisonWindow.id, value: model.id)
+            #else
+            session.comparison = model
+            #endif
+        }
+    }
+}
+
+/// The inspector beside the document. Apple Vision Pro has no inspector column, so there it's a
+/// panel at the trailing edge. On iPhone it's a sheet, which ``SessionModals`` presents.
+private struct InspectorPanel: ViewModifier {
+    @Bindable var session: DocumentSession
+    var isSheet: Bool
+
+    func body(content: Content) -> some View {
+        #if os(visionOS)
+        HStack(spacing: 0) {
+            content
+            if session.showsInspector, !isSheet {
+                Divider()
+                InspectorView(session: session)
+                    .frame(width: 340)
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .animation(.snappy, value: session.showsInspector)
+        #else
+        content
+            .inspector(isPresented: isSheet ? .constant(false) : $session.showsInspector) {
+                // Even while it's hidden, the sheet's title and Close button would join the window's bar.
+                if !isSheet {
+                    InspectorView(session: session)
+                        .inspectorColumnWidth(min: 260, ideal: 300, max: 440)
+                }
+            }
+        #endif
+    }
+}
+
+/// A short message over the bottom of the document. It goes away by itself.
+private struct NoticeOverlay: ViewModifier {
+    var session: DocumentSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if let notice = session.notice {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                        Text(notice.message)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Dismiss", systemImage: "xmark") { session.dismissNotice(notice.id) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: 460)
+                    .panelGlass(in: .rect(cornerRadius: 14))
+                    // Above the status bar.
+                    .padding(.bottom, 46)
+                    .padding(.horizontal, 16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .task(id: notice.id) {
+                        try? await Task.sleep(for: .seconds(6))
+                        session.dismissNotice(notice.id)
+                    }
+                }
+            }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: session.notice)
+    }
+}

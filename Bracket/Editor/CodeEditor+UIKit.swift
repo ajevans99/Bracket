@@ -1,0 +1,359 @@
+#if !os(macOS)
+import BracketCore
+import GameController
+import SwiftUI
+import UIKit
+
+/// The document as text, with JSON colored, issues marked, and line numbers where there's room.
+///
+/// It uses TextKit 1. With TextKit 2, `UITextView` lays out text far beyond the screen for each key:
+/// about 0.4 seconds' worth in the middle of a 5 MB document. `NSTextView` doesn't.
+struct CodeEditor: UIViewRepresentable {
+    var model: EditorModel
+    var showsLineNumbers = true
+    @Environment(\.undoManager) private var undoManager
+    @Environment(\.barInsets) private var barInsets
+
+    #if os(visionOS)
+    private static let baseFont = UIFont.monospacedSystemFont(ofSize: 17, weight: .regular)
+    #else
+    private static let baseFont = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+    #endif
+    static var font: UIFont { UIFontMetrics(forTextStyle: .body).scaledFont(for: baseFont) }
+
+    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
+
+    func makeUIView(context: Context) -> EditorUITextView {
+        let textView = EditorUITextView(font: Self.font)
+        let coordinator = context.coordinator
+        textView.model = model
+        textView.coordinator = coordinator
+        textView.disablePrivateUndo()
+        model.history.undoManager = undoManager
+        textView.showsLineNumbers = showsLineNumbers
+        textView.autocorrectionType = .no
+        textView.autocapitalizationType = .none
+        textView.spellCheckingType = .no
+        textView.smartQuotesType = .no
+        textView.smartDashesType = .no
+        textView.smartInsertDeleteType = .no
+        textView.inlinePredictionType = .no
+        textView.writingToolsBehavior = .none
+        textView.dataDetectorTypes = []
+        textView.isFindInteractionEnabled = true
+        textView.alwaysBounceVertical = true
+        textView.backgroundColor = .clear
+        #if !os(visionOS)
+        textView.keyboardDismissMode = .interactive
+        #endif
+        textView.font = Self.font
+        textView.typingAttributes = textView.styler.plainAttributes
+        textView.accessibilityLabel = String(localized: "JSON")
+        textView.delegate = coordinator
+        textView.textStorage.delegate = coordinator
+        coordinator.textView = textView
+        textView.linesChanged()
+        model.attach(textView)
+        return textView
+    }
+
+    func updateUIView(_ textView: EditorUITextView, context: Context) {
+        model.history.undoManager = undoManager
+        textView.setBarInsets(barInsets)
+        if textView.showsLineNumbers != showsLineNumbers {
+            textView.showsLineNumbers = showsLineNumbers
+            textView.linesChanged()
+        }
+    }
+
+    static func dismantleUIView(_ textView: EditorUITextView, coordinator: Coordinator) {
+        coordinator.model.detach(textView)
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate, NSTextStorageDelegate {
+        let model: EditorModel
+        weak var textView: EditorUITextView?
+        /// Set while the text is replaced from disk, which isn't an edit.
+        var isLoading = false
+
+        init(model: EditorModel) {
+            self.model = model
+        }
+
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            model.isFocused = true
+            self.textView?.gutter.setNeedsDisplay()
+        }
+
+        func textViewDidEndEditing(_ textView: UITextView) {
+            model.isFocused = false
+            self.textView?.gutter.setNeedsDisplay()
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !isLoading else { return }
+            model.selectionChanged(to: textView.selectedRange, in: textView.textStorage.string as NSString)
+            self.textView?.gutter.setNeedsDisplay()
+        }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            guard let editor = self.textView else { return true }
+            switch text {
+            case "\n":
+                let (inserted, back) = EditorIndent.newline(in: textView.textStorage.string as NSString, at: range, unit: Preferences.indent.text)
+                guard inserted != text else { return true }
+                editor.insert(inserted, at: range)
+                if back > 0 { textView.selectedRange = NSRange(location: textView.selectedRange.location - back, length: 0) }
+                return false
+            case "\t" where Preferences.indent != .tab:
+                editor.insert(Preferences.indent.text, at: range)
+                return false
+            default: return true
+            }
+        }
+
+        /// The last point at which attributes can change as part of an edit.
+        func textStorage(
+            _ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange,
+            changeInLength delta: Int
+        ) {
+            guard editedMask.contains(.editedCharacters), !isLoading else { return }
+            textView?.styler.invalidate(editedRange, in: textStorage)
+        }
+
+        func textStorage(
+            _ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange,
+            changeInLength delta: Int
+        ) {
+            guard editedMask.contains(.editedCharacters), !isLoading else { return }
+            model.edited(textStorage.string as NSString, range: editedRange, delta: delta)
+            textView?.edited()
+        }
+    }
+}
+
+final class EditorUITextView: UITextView, EditorTextView {
+    weak var model: EditorModel? { didSet { styler.paragraphs.model = model } }
+    weak var coordinator: CodeEditor.Coordinator?
+    let styler: EditorStyler
+    /// Kept here because the layout manager doesn't.
+    private let storage = NSTextStorage()
+    var showsLineNumbers = true
+    private(set) lazy var gutter = GutterView(textView: self)
+
+    init(font: UIFont) {
+        styler = EditorStyler(font: font)
+        let layoutManager = NSLayoutManager()
+        // Lays out what's on screen without everything above it.
+        layoutManager.allowsNonContiguousLayout = true
+        storage.addLayoutManager(layoutManager)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layoutManager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// The document's. See ``EditHistory``.
+    override var undoManager: UndoManager? { model?.history.undoManager }
+
+    var editorText: String { textStorage.string }
+    var isComposing: Bool { markedTextRange != nil }
+
+    /// Stops the text view from recording changes that ``EditHistory`` records.
+    func disablePrivateUndo() { super.undoManager?.disableUndoRegistration() }
+
+    func load(_ text: String) {
+        coordinator?.isLoading = true
+        textStorage.setAttributedString(NSAttributedString(string: text, attributes: styler.plainAttributes))
+        selectedRange = NSRange(location: 0, length: 0)
+        coordinator?.isLoading = false
+        linesChanged()
+    }
+
+    func replace(_ range: NSRange, with text: String, name: String) {
+        let caret = selectedRange.location
+        model?.history.endStep()
+        change(range, to: text, caret: min(caret, textStorage.length + text.utf16.count - range.length))
+        model?.history.endStep()
+        undoManager?.setActionName(name)
+    }
+
+    func revert(_ range: NSRange, to text: String) {
+        change(range, to: text, caret: range.location + text.utf16.count)
+        scrollToSelection()
+    }
+
+    func insert(_ text: String, at range: NSRange) { change(range, to: text, caret: range.location + text.utf16.count) }
+
+    /// Changes the text storage rather than using `replace(_:withText:)`, which applies the
+    /// keyboard's smart punctuation to the text around the change, curling JSON's quotation marks.
+    private func change(_ range: NSRange, to text: String, caret: Int) {
+        inputDelegate?.textWillChange(self)
+        inputDelegate?.selectionWillChange(self)
+        textStorage.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: styler.plainAttributes))
+        selectedRange = NSRange(location: caret, length: 0)
+        inputDelegate?.selectionDidChange(self)
+        inputDelegate?.textDidChange(self)
+    }
+
+    private func textRange(for range: NSRange) -> UITextRange? {
+        guard let start = position(from: beginningOfDocument, offset: range.location), let end = position(from: start, offset: range.length)
+        else { return nil }
+        return textRange(from: start, to: end)
+    }
+
+    func show(_ range: NSRange, takesFocus: Bool) {
+        selectedRange = range
+        scrollToSelection()
+        // Without a hardware keyboard, focus would bring up the onscreen one over the problem list.
+        if takesFocus, window != nil, GCKeyboard.coalesced != nil { becomeFirstResponder() }
+        Task {
+            // Text that hasn't been laid out has an estimated height. Once it's on screen its place
+            // is known.
+            scrollToSelection()
+            flash(range)
+        }
+    }
+
+    /// Brings the selection's start into the part of the text that no bar or keyboard covers.
+    private func scrollToSelection() {
+        layoutManager.ensureLayout(forCharacterRange: NSRange(location: selectedRange.location, length: 0))
+        guard let start = position(from: beginningOfDocument, offset: selectedRange.location) else { return }
+        let caret = caretRect(for: start)
+        let visible = bounds.inset(by: adjustedContentInset)
+        guard caret.minY.isFinite, visible.height > 0, caret.minY < visible.minY + 8 || caret.maxY > visible.maxY - 8 else { return }
+        let top = -adjustedContentInset.top
+        let bottom = max(contentSize.height + adjustedContentInset.bottom - bounds.height, top)
+        contentOffset.y = min(max(caret.midY - adjustedContentInset.top - visible.height * 0.4, top), bottom)
+    }
+
+    /// Points out a value, because a text view that isn't focused doesn't show its selection.
+    private func flash(_ range: NSRange) {
+        guard range.length > 0, range.length < 2_000, let textRange = textRange(for: range) else { return }
+        let highlight = UIView()
+        highlight.isUserInteractionEnabled = false
+        for selection in selectionRects(for: textRange).prefix(40) where selection.rect.width > 0 {
+            let view = UIView(frame: selection.rect.insetBy(dx: -2, dy: -1))
+            view.backgroundColor = tintColor.withAlphaComponent(0.3)
+            view.layer.cornerRadius = 4
+            highlight.addSubview(view)
+        }
+        addSubview(highlight)
+        UIView.animate(withDuration: 0.6, delay: 0.7) {
+            highlight.alpha = 0
+        } completion: { _ in
+            highlight.removeFromSuperview()
+        }
+    }
+
+    func marksChanged(from old: [EditorMark]) {
+        styler.invalidate()
+        setNeedsLayout()
+        gutter.setNeedsDisplay()
+    }
+
+    /// Called while TextKit is still processing the edit, when changing the layout raises an
+    /// exception. The rest happens in `layoutSubviews`.
+    func edited() { setNeedsLayout() }
+
+    private func styleVisibleText() {
+        // Changing attributes would end what an input method is composing.
+        guard textStorage.length > 0, bounds.height > 0, !isComposing else { return }
+        // Past the edges too, so lines that wrap differently once they're styled do it off screen.
+        let nearby = CGRect(x: 0, y: contentOffset.y - textContainerInset.top, width: bounds.width, height: bounds.height)
+            .insetBy(dx: 0, dy: -bounds.height / 2)
+        let glyphs = layoutManager.glyphRange(forBoundingRect: nearby, in: textContainer)
+        styler.style(textStorage, in: layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+    }
+
+    func startFind() { findInteraction?.presentFindNavigator(showingReplace: false) }
+
+    /// The number of lines changed, so the numbers may need more room.
+    func linesChanged() {
+        guard let model else { return }
+        let numberFont = EditorGutter.font(for: CodeEditor.font)
+        let width = showsLineNumbers ? EditorGutter.width(lines: model.lines.count, font: numberFont) : 10
+        if textContainerInset.left != width { textContainerInset = UIEdgeInsets(top: 8, left: width, bottom: 12, right: 10) }
+        gutter.isHidden = !showsLineNumbers
+        gutter.setNeedsDisplay()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // There's nothing to read in a new document, so it's ready for typing.
+        if window != nil, textStorage.length == 0 { Task { becomeFirstResponder() } }
+    }
+
+    override func layoutSubviews() {
+        linesChanged()
+        styleVisibleText()
+        super.layoutSubviews()
+        if gutter.superview == nil { addSubview(gutter) }
+        guard showsLineNumbers else { return }
+        // Pinned to the leading edge of what's on screen.
+        let frame = CGRect(x: 0, y: contentOffset.y, width: textContainerInset.left, height: bounds.height)
+        if gutter.frame != frame { gutter.frame = frame }
+        gutter.setNeedsDisplay()
+    }
+
+    #if !os(visionOS)
+    /// The characters JSON needs most, which the onscreen keyboard keeps on other pages.
+    private lazy var keyBar: UIToolbar = {
+        let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 48))
+        let items = ["{", "}", "[", "]", "\"", ":", ","].map { character in
+            // Images share one piece of glass, and titles don't.
+            let item = UIBarButtonItem(primaryAction: UIAction(image: Self.glyph(character)) { [weak self] _ in self?.insertText(character) })
+            item.accessibilityLabel = character
+            return item
+        }
+        bar.items = items
+        bar.sizeToFit()
+        return bar
+    }()
+
+    private static func glyph(_ character: String) -> UIImage {
+        let text = NSAttributedString(string: character, attributes: [.font: UIFont.monospacedSystemFont(ofSize: 20, weight: .medium)])
+        let size = CGSize(width: 14, height: 24)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let bounds = text.size()
+            text.draw(at: CGPoint(x: (size.width - bounds.width) / 2, y: (size.height - bounds.height) / 2))
+        }.withRenderingMode(.alwaysTemplate)
+    }
+
+    override var inputAccessoryView: UIView? {
+        get { traitCollection.userInterfaceIdiom == .phone ? keyBar : nil }
+        set {}
+    }
+    #endif
+}
+
+final class GutterView: UIView {
+    private weak var textView: EditorUITextView?
+
+    init(textView: EditorUITextView) {
+        self.textView = textView
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        contentMode = .redraw
+        backgroundColor = .clear
+        isOpaque = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let textView, let model = textView.model else { return }
+        let offset = textView.textContainerInset.top - textView.contentOffset.y
+        EditorGutter(model: model, textFont: CodeEditor.font, bounds: bounds, offset: offset).draw(textView.layoutManager)
+    }
+}
+#endif

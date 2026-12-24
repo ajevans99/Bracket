@@ -1,0 +1,220 @@
+import BracketCore
+import SwiftUI
+
+/// The document, its schema, what's wrong with it, and its top level to jump around.
+struct SidebarView: View {
+    var session: DocumentSession
+    /// Called after something is chosen, to put away the sheet the sidebar is in on iPhone.
+    var onChoose: () -> Void = {}
+    @AppStorage("ShowsProblems") private var showsProblems = true
+    @AppStorage("ShowsContents") private var showsContents = true
+
+    private enum Item: Hashable {
+        case document, schema
+        case issue(Issue.ID)
+        case value(JSONTree.Node)
+    }
+
+    var body: some View {
+        List(selection: selection) {
+            Section {
+                Label(session.fileName, systemImage: session.isSchema ? "list.bullet.rectangle" : "curlybraces")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .tag(Item.document)
+            }
+            if !session.isSchema { schemaSection }
+            if !session.issues.isEmpty { problemsSection }
+            if !contents.isEmpty { contentsSection }
+        }
+        .listStyle(.sidebar)
+    }
+
+    /// Selecting here moves the document, and moving in the document selects here.
+    private var selection: Binding<Item?> {
+        Binding {
+            if session.subject == .schema { return .schema }
+            if let issue = session.selectedIssue { return .issue(issue) }
+            if let tree = session.tree, let selection = session.selection, let top = Self.topLevel(selection, in: tree), contents.contains(top) {
+                return .value(top)
+            }
+            return .document
+        } set: { item in
+            switch item {
+            case .document?:
+                session.subject = .document
+                session.select(session.tree == nil ? nil : JSONTree.root)
+            case .schema?: session.subject = .schema
+            case .issue(let id)?: if let issue = session.issues.first(where: { $0.id == id }) { session.show(issue) }
+            case .value(let node)?: session.show(node)
+            case nil: return
+            }
+            onChoose()
+        }
+    }
+
+    // MARK: Schema
+
+    private var schemaSection: some View {
+        Section("Schema") {
+            if let schema = session.attached {
+                SchemaRow(session: session, schema: schema)
+                    .tag(Item.schema)
+                    .contextMenu {
+                        Button("Attach Another Schema…") { session.request(.schema) }
+                        Button("Detach Schema") { session.detachSchema() }
+                    }
+            } else {
+                Button {
+                    session.request(.schema)
+                } label: {
+                    Label("Attach Schema…", systemImage: "plus")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Validate this document with a JSON Schema as you type")
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first(where: \.isFileURL) else { return }
+            session.attachSchema(at: url)
+        }
+    }
+
+    // MARK: Problems
+
+    private var problemsSection: some View {
+        Section(isExpanded: $showsProblems) {
+            ForEach(session.issues.prefix(200)) { issue in
+                IssueRow(issue: issue)
+                    .tag(Item.issue(issue.id))
+            }
+            if session.issueCount > 200 {
+                Text("And \((session.issueCount - 200).formatted()) more")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Problems (\(session.issueCount.formatted()))")
+        }
+    }
+
+    // MARK: Contents
+
+    private static let contentsLimit = 200
+
+    /// The document's top-level values, when there are few enough to list.
+    private var contents: [JSONTree.Node] {
+        guard let tree = session.tree, tree.kind(JSONTree.root).isContainer else { return [] }
+        return Array(tree.children(JSONTree.root).prefix(Self.contentsLimit))
+    }
+
+    private var contentsSection: some View {
+        Section(isExpanded: $showsContents) {
+            if let tree = session.tree {
+                ForEach(contents, id: \.self) { node in
+                    ContentsRow(tree: tree, node: node)
+                        .tag(Item.value(node))
+                }
+                if tree.childCount(JSONTree.root) > Self.contentsLimit {
+                    Text("And \((tree.childCount(JSONTree.root) - Self.contentsLimit).formatted()) more")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("Contents")
+        }
+    }
+
+    private static func topLevel(_ node: JSONTree.Node, in tree: JSONTree) -> JSONTree.Node? {
+        guard node != JSONTree.root, node < tree.count else { return nil }
+        var node = node
+        while let parent = tree.parent(node), parent != JSONTree.root { node = parent }
+        return node
+    }
+}
+
+private struct SchemaRow: View {
+    var session: DocumentSession
+    var schema: AttachedSchema
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Label(schema.name, systemImage: "list.bullet.rectangle")
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 4)
+            status
+        }
+        .help(schema.message ?? schema.name)
+    }
+
+    @ViewBuilder private var status: some View {
+        if schema.message != nil {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .symbolRenderingMode(.multicolor)
+                .accessibilityLabel("Can’t validate")
+        } else if session.isValidating || schema.document == nil {
+            ProgressView().controlSize(.mini)
+        }
+    }
+}
+
+private struct IssueRow: View {
+    var issue: Issue
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(issue.message)
+                    .lineLimit(3)
+                Text(issue.place)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+        } icon: {
+            Image(systemName: issue.severity == .error ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(Color(JSONPalette.color(for: issue.severity)))
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ContentsRow: View {
+    var tree: JSONTree
+    var node: JSONTree.Node
+
+    var body: some View {
+        let kind = tree.kind(node)
+        Label(tree.key(node) ?? "[\(tree.ordinal(node))]", systemImage: kind.symbolName)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .badge(kind.isContainer ? Text(tree.childCount(node).formatted(.number.notation(.compactName))).monospacedDigit() : nil)
+    }
+}
+
+#if !os(macOS)
+/// The sidebar on iPhone.
+struct NavigatorSheet: View {
+    var session: DocumentSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            SidebarView(session: session) { dismiss() }
+                .navigationTitle("Navigator")
+                .toolbarTitleDisplayMode(.inline)
+                // Without these, the bar takes on the document's title and Back button.
+                .toolbarRole(.navigationStack)
+                .navigationBarBackButtonHidden()
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close", systemImage: "xmark") { dismiss() }
+                    }
+                }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+#endif

@@ -1,0 +1,694 @@
+import BracketCore
+import Foundation
+import Observation
+
+/// One document window: its text, what's known about it, and what's shown.
+///
+/// The text lives in the editor while there is one, and here otherwise. Each change is analyzed off
+/// the main actor. A newer change cancels an analysis that's still running, so what's shown is
+/// always from one version of the text.
+@Observable
+final class DocumentSession {
+    enum Mode: String, CaseIterable {
+        case text, tree, outline
+    }
+
+    /// What the window's middle shows, chosen in the sidebar.
+    enum Subject: Hashable {
+        case document, schema
+    }
+
+    /// Why the document is shown as text but not edited as text.
+    enum ReaderReason {
+        case size, longLine
+    }
+
+    enum FileRequest: Identifiable {
+        case schema, comparison
+        var id: Self { self }
+    }
+
+    struct Notice: Identifiable, Equatable {
+        let id = UUID()
+        var message: String
+    }
+
+    private enum Slot { case analysis, search, places, format }
+
+    // MARK: The document
+
+    private(set) var analysis: DocumentAnalysis
+    /// Whether ``analysis`` is of the text as it is now, rather than from before the last change.
+    private(set) var isCurrent = true
+    private(set) var encoding: FileEncoding
+    /// `nil` until the document is saved.
+    var fileURL: URL? { didSet { if fileURL != oldValue { fileURLChanged(from: oldValue) } } }
+    let editor: EditorModel
+    /// Set when the text is only shown.
+    private(set) var readerReason: ReaderReason?
+    /// Keeps edits made without the editor undoable. The window's own, so saving knows about them.
+    @ObservationIgnored weak var undoManager: UndoManager?
+    /// Counts changes to the text, to tell whether something slow is about an older version.
+    @ObservationIgnored private var revision = 0
+
+    // MARK: What's shown
+
+    var mode: Mode { didSet { if mode != oldValue { modeChanged(from: oldValue) } } }
+    var subject = Subject.document
+    /// How the attached schema shows: as an outline, or as text.
+    var schemaMode = Mode.outline
+    var showsInspector = false
+    private(set) var showsPalette = false
+    /// On iPhone, the sidebar is a sheet.
+    var showsNavigator = false
+    var showsSettings = false
+    var showsDraft = false
+    private(set) var fileRequest: FileRequest?
+    /// What the file panel was opened for, kept after it closes because its result comes later.
+    private(set) var lastFileRequest = FileRequest.schema
+    var comparison: ComparisonModel?
+    private(set) var notice: Notice?
+    private(set) var rows: TreeRows?
+    private(set) var rowChange: RowChange?
+    /// The value the inspector describes.
+    private(set) var selection: JSONTree.Node?
+    /// Bumped to scroll the tree to the selection.
+    private(set) var scrollRequests = 0
+    /// Set when the user says the document is, or isn't, a schema.
+    private(set) var treatsAsSchema: Bool?
+    private(set) var outline: SchemaOutlineModel?
+
+    var searchText = "" { didSet { if searchText != oldValue { searchTextChanged() } } }
+    private(set) var searchTotal: Int?
+    /// Bumped to move the keyboard to the search field.
+    private(set) var searchRequests = 0
+
+    // MARK: Problems
+
+    private(set) var attached: AttachedSchema?
+    private(set) var issues: [Issue] = []
+    /// How many there are, including those not listed.
+    private(set) var issueCount = 0
+    private(set) var isValidating = false
+    /// Whether the document is big enough that validating waits to be asked.
+    private(set) var needsValidation = false
+    /// Values with issues, and the containers they're in.
+    private(set) var issueNodes: Set<JSONTree.Node> = []
+    private(set) var selectedIssue: Issue.ID?
+    @ObservationIgnored private var report: ValidationReport?
+    @ObservationIgnored private var validatesAgain = false
+
+    private(set) var places: [DocumentPlace] = []
+    @ObservationIgnored private var slots = TaskSlots<Slot>()
+    @ObservationIgnored private var formatsObserver: (any NSObjectProtocol)?
+
+    init(contents: FileContents, fileURL: URL?) {
+        encoding = contents.encoding
+        self.fileURL = fileURL
+        let analysis = contents.analysis ?? DocumentAnalysis(source: contents.text, isBlank: contents.text.isBlank)
+        let readerReason = Self.readerReason(analysis)
+        self.analysis = analysis
+        self.readerReason = readerReason
+        editor = EditorModel(text: readerReason == nil ? contents.text.string : "")
+        mode = LaunchOptions.mode ?? (readerReason == nil ? .text : .tree)
+        editor.onChange = { [weak self] in self?.textChanged() }
+        editor.onSelectionChange = { [weak self] in self?.caretMoved() }
+        if contents.analysis != nil {
+            show(analysis)
+        } else {
+            analyze(delay: .zero)
+        }
+        attachRememberedSchema()
+        showsInspector = LaunchOptions.showsInspector
+        formatsObserver = NotificationCenter.default.addObserver(forName: .checksFormatsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.attached?.load() }
+        }
+    }
+
+    var tree: JSONTree? { analysis.tree }
+    var fileName: String { fileURL?.lastPathComponent ?? String(localized: "Untitled") }
+    var isSchema: Bool { analysis.schema != nil }
+    /// Says so when the document is a schema for a version of JSON Schema that Bracket can't check.
+    var uncheckedDialect: String? {
+        switch analysis.schema?.dialect {
+        case .unsupported(let name): String(localized: "Can’t check \(name) schemas")
+        case .unknown: String(localized: "Can’t check this schema’s dialect")
+        case .supported, nil: nil
+        }
+    }
+    var isReadOnlyText: Bool { readerReason != nil }
+    /// The outline that's showing, if one is.
+    var outlineShowing: SchemaOutlineModel? {
+        if subject == .schema { return schemaMode == .outline ? attached?.outline : nil }
+        return mode == .outline ? outline : nil
+    }
+    var isShowingOutline: Bool { outlineShowing != nil }
+    /// Whether values can be changed in the tree now.
+    var canEditTree: Bool { isCurrent && tree != nil }
+
+    // MARK: Reading and writing
+
+    func fileContents() -> FileContents {
+        editor.didSave()
+        return FileContents(text: currentText, encoding: encoding)
+    }
+
+    /// Always from the editor when there is one, so what's saved is what's on screen.
+    private var currentText: SourceText {
+        isReadOnlyText ? analysis.source : SourceText(editor.text)
+    }
+
+    /// The file was changed by another app, or reverted.
+    func reload(_ contents: FileContents) {
+        guard contents.text != currentText else { return }
+        encoding = contents.encoding
+        slots[.analysis] = nil
+        revision += 1
+        let analysis = contents.analysis ?? DocumentAnalysis(source: contents.text)
+        readerReason = Self.readerReason(analysis)
+        editor.load(readerReason == nil ? contents.text.string : "")
+        show(analysis)
+    }
+
+    func close() {
+        slots.cancelAll()
+        attached?.close()
+        if let formatsObserver { NotificationCenter.default.removeObserver(formatsObserver) }
+        formatsObserver = nil
+    }
+
+    private static func readerReason(_ analysis: DocumentAnalysis) -> ReaderReason? {
+        readerReason(size: analysis.source.count, longestLine: analysis.longestLine)
+    }
+
+    private static func readerReason(size: Int, longestLine: Int) -> ReaderReason? {
+        if size > Limits.editorSize { return .size }
+        return longestLine > Limits.editorLine ? .longLine : nil
+    }
+
+    private func fileURLChanged(from old: URL?) {
+        guard let fileURL else { return }
+        if attached == nil {
+            attachRememberedSchema()
+        } else if let schema = attached?.url {
+            SchemaMemory.remember(schema, for: fileURL)
+        }
+        // A name such as order.schema.json can say it's a schema.
+        if treatsAsSchema == nil, isCurrent { analyze(delay: .zero) }
+    }
+
+    // MARK: Analysis
+
+    private func textChanged() {
+        isCurrent = false
+        revision += 1
+        // Enough to skip most of a burst of typing, and longer for text that takes longer.
+        analyze(delay: .milliseconds(min(60 + editor.length / 20_000, 600)))
+    }
+
+    private func analyze(delay: Duration) {
+        let previous = DocumentAnalysis.Previous(rows: rows, selection: selection)
+        let fileName = fileURL?.lastPathComponent
+        let treatsAsSchema = treatsAsSchema
+        slots[.analysis] = Task {
+            if delay > .zero { guard (try? await Task.sleep(for: delay)) != nil else { return } }
+            let analysis: DocumentAnalysis?
+            if isCurrent {
+                analysis = try? await .make(self.analysis.source, fileName: fileName, treatsAsSchema: treatsAsSchema, previous: previous)
+            } else {
+                analysis = try? await .make(editor.text, fileName: fileName, treatsAsSchema: treatsAsSchema, previous: previous)
+            }
+            guard let analysis, !Task.isCancelled else { return }
+            isCurrent = true
+            show(analysis)
+        }
+    }
+
+    private func show(_ analysis: DocumentAnalysis) {
+        self.analysis = analysis
+        if let new = analysis.rows {
+            rows = new
+            rowChange = nil
+            selection = mode == .text ? caretNode : analysis.selection ?? JSONTree.root
+        } else {
+            rows = nil
+            selection = nil
+        }
+        if let schema = analysis.schema {
+            if let outline { outline.update(schema) } else { outline = SchemaOutlineModel(schema) }
+        } else if analysis.tree != nil {
+            outline = nil
+            if mode == .outline { mode = .text }
+        }
+        if !searchText.isEmpty { searchTextChanged() }
+        report = nil
+        validate()
+        updateIssues()
+        findPlaces()
+    }
+
+    private func findPlaces() {
+        guard let tree else {
+            places = []
+            return
+        }
+        slots[.places] = Task {
+            let found = await Self.places(in: tree)
+            guard !Task.isCancelled else { return }
+            places = found
+        }
+    }
+
+    @concurrent
+    private static func places(in tree: JSONTree) async -> [DocumentPlace] {
+        (try? tree.places()) ?? []
+    }
+
+    // MARK: Selection
+
+    private var caretNode: JSONTree.Node? {
+        guard let tree, isCurrent, !isReadOnlyText else { return nil }
+        return tree.node(containing: analysis.source.byteOffset(ofUTF16: editor.selectedRange.location))
+    }
+
+    private func caretMoved() {
+        guard mode == .text, isCurrent else { return }
+        selection = caretNode
+        if selectedIssue != nil, issues.first(where: { $0.id == selectedIssue })?.node != selection { selectedIssue = nil }
+    }
+
+    /// Selects a value without moving the view, for a click in the tree.
+    func select(_ node: JSONTree.Node?) {
+        guard node != selection else { return }
+        selection = node
+        selectedIssue = nil
+    }
+
+    /// Shows a value, wherever it is, in the text or the tree.
+    func show(_ node: JSONTree.Node) {
+        guard let tree, node < tree.count else { return }
+        subject = .document
+        if mode == .outline { mode = .text }
+        selection = node
+        if mode == .text, !isReadOnlyText {
+            showInEditor(tree.range(node))
+        } else {
+            if mode == .text { mode = .tree }
+            reveal(node)
+        }
+    }
+
+    func show(_ issue: Issue) {
+        selectedIssue = issue.id
+        if let node = issue.node, mode != .text || isReadOnlyText {
+            show(node)
+            selectedIssue = issue.id
+            return
+        }
+        subject = .document
+        mode = .text
+        selection = issue.node
+        showInEditor(issue.range)
+        selectedIssue = issue.id
+    }
+
+    private func showInEditor(_ range: Range<Int>) {
+        guard isCurrent else { return }
+        editor.show(analysis.source.utf16Range(of: range))
+    }
+
+    private func reveal(_ node: JSONTree.Node) {
+        guard var rows else { return }
+        if rows.isFiltered { searchText = "" }
+        rows.reveal(node)
+        self.rows = rows
+        rowChange = nil
+        scrollRequests += 1
+    }
+
+    /// Moves to the next or previous issue, around from the end to the start.
+    func stepIssue(_ step: Int) {
+        guard !issues.isEmpty else { return }
+        let current = issues.firstIndex { $0.id == selectedIssue }
+        let next = current.map { ($0 + step + issues.count) % issues.count } ?? (step > 0 ? 0 : issues.count - 1)
+        show(issues[next])
+    }
+
+    private func modeChanged(from old: Mode) {
+        // The same value stays in view.
+        guard isCurrent, let tree, let selection, selection < tree.count else { return }
+        switch mode {
+        case .text where !isReadOnlyText && old == .tree && selection != JSONTree.root: showInEditor(tree.range(selection))
+        case .tree: reveal(selection)
+        case .outline: outline?.reveal(selection)
+        case .text: break
+        }
+    }
+
+    func showPalette() {
+        guard tree != nil, !showsPalette else { return }
+        // Keys pressed before the palette's field appears mustn't change the document.
+        Platform.releaseKeyboard()
+        showsPalette = true
+    }
+
+    func hidePalette() { showsPalette = false }
+
+    // MARK: The tree's rows
+
+    func toggle(row: Int) {
+        guard var rows, row < rows.count else { return }
+        let node = rows[row]
+        let range = rows.toggle(row: row)
+        self.rows = rows
+        rowChange = RowChange(rows: range, isInsertion: rows.isExpanded(node))
+        // The selection moves out of a container that closes.
+        if let selection, !rows.isExpanded(node), let tree, selection > node, selection < tree.end(node) { self.selection = node }
+    }
+
+    func expandAll(_ node: JSONTree.Node = JSONTree.root) {
+        rows?.expandAll(node)
+        rowChange = nil
+    }
+
+    func collapseAll(_ node: JSONTree.Node = JSONTree.root) {
+        rows?.collapseAll(node)
+        rowChange = nil
+        if let selection, rows?.row(of: selection) == nil { self.selection = node }
+    }
+
+    // MARK: Search
+
+    func startSearch() {
+        subject = .document
+        if mode == .text, !isReadOnlyText {
+            editor.startFind()
+        } else {
+            if mode != .tree { mode = .tree }
+            searchRequests += 1
+        }
+    }
+
+    private func searchTextChanged() {
+        guard let tree else { return }
+        let text = searchText.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else {
+            slots[.search] = nil
+            searchTotal = nil
+            rows?.setFilter(nil)
+            rowChange = nil
+            if let selection {
+                rows?.reveal(selection)
+                scrollRequests += 1
+            }
+            return
+        }
+        guard let rows else { return }
+        slots[.search] = Task {
+            // Small documents filter as fast as you type.
+            if tree.source.count > 1_000_000 { guard (try? await Task.sleep(for: .milliseconds(120))) != nil else { return } }
+            guard let (filtered, total) = await Self.filter(rows, text), !Task.isCancelled, isCurrent else { return }
+            self.rows = filtered
+            rowChange = nil
+            searchTotal = total
+        }
+    }
+
+    @concurrent
+    private static func filter(_ rows: TreeRows, _ text: String) async -> (TreeRows, Int)? {
+        guard let results = try? rows.tree.search(text) else { return nil }
+        var rows = rows
+        rows.setFilter(results.nodes)
+        return (rows, results.total)
+    }
+
+    // MARK: Schemas
+
+    func request(_ request: FileRequest) {
+        lastFileRequest = request
+        fileRequest = request
+    }
+
+    func finishFileRequest() { fileRequest = nil }
+
+    /// The schema the document says it follows, in `$schema`.
+    var namedSchema: String? {
+        guard !isSchema, let tree else { return nil }
+        return tree.child(JSONTree.root, key: "$schema").flatMap(tree.string)
+    }
+
+    private func attachRememberedSchema() {
+        guard let fileURL else { return }
+        if let schema = SchemaMemory.schemaURL(for: fileURL) {
+            use(AttachedSchema(url: schema))
+            return
+        }
+        #if !os(macOS)
+        // The sample made from the launch screen comes without its schema file.
+        if SampleDocument.isOrder(analysis.source) {
+            use(AttachedSchema(draft: SampleDocument.orderSchema, name: SampleDocument.schemaName))
+        }
+        #endif
+    }
+
+    /// Validates with the schema in a file, now and each time the document is opened.
+    func attachSchema(at url: URL) {
+        use(AttachedSchema(url: url))
+        if let fileURL { SchemaMemory.remember(url, for: fileURL) }
+    }
+
+    func attachDraft(_ text: String) {
+        let base = fileURL?.deletingPathExtension().lastPathComponent ?? String(localized: "Untitled")
+        use(AttachedSchema(draft: text, name: "\(base).schema.json"))
+    }
+
+    func detachSchema() {
+        attached?.close()
+        attached = nil
+        if subject == .schema { subject = .document }
+        if let fileURL { SchemaMemory.remember(nil, for: fileURL) }
+        report = nil
+        needsValidation = false
+        updateIssues()
+    }
+
+    private func use(_ schema: AttachedSchema) {
+        attached?.close()
+        attached = schema
+        schema.onChange = { [weak self] in self?.validate() }
+        schema.load()
+    }
+
+    func setTreatsAsSchema(_ isSchema: Bool) {
+        treatsAsSchema = isSchema
+        analyze(delay: .zero)
+    }
+
+    /// Shows a schema in the attached schema's outline.
+    func showRule(at node: JSONTree.Node) {
+        guard let outline = attached?.outline else { return }
+        subject = .schema
+        schemaMode = .outline
+        outline.reveal(node)
+    }
+
+    /// Shows a rule in the attached schema's outline.
+    func showRule(_ rule: Problem.Rule) {
+        guard !rule.isStandard, let outline = attached?.outline, let node = outline.schema.tree.node(atPointer: rule.pointer) else { return }
+        showRule(at: node)
+    }
+
+    // MARK: Validation
+
+    /// Validates the document, or waits to be asked if it's big.
+    ///
+    /// Validating can't be interrupted, so there's only ever one at a time. If the document changes
+    /// meanwhile, the newest version is validated next.
+    func validate(isRequested: Bool = false) {
+        guard let tree else { return }
+        let schema = analysis.schema
+        let validator = attached?.validator
+        guard schema != nil || validator != nil else {
+            report = nil
+            needsValidation = false
+            updateIssues()
+            return
+        }
+        guard isRequested || tree.source.count <= Limits.automaticValidation else {
+            needsValidation = true
+            return
+        }
+        needsValidation = false
+        guard !isValidating else {
+            validatesAgain = true
+            return
+        }
+        isValidating = true
+        let revision = revision
+        Task {
+            var result: ValidationReport?
+            if let validator {
+                result = try? await validator.validate(tree)
+            } else if let schema {
+                result = try? await SchemaValidator.check(schema)
+            }
+            isValidating = false
+            if revision == self.revision, let result {
+                report = result
+                updateIssues()
+            }
+            if validatesAgain {
+                validatesAgain = false
+                validate(isRequested: isRequested)
+            }
+        }
+    }
+
+    private func updateIssues() {
+        let source = analysis.source
+        var issues: [Issue] = []
+        if let error = analysis.error {
+            issues.append(
+                Issue(
+                    id: 0, severity: .error, message: error.message, place: String(localized: "Line \(error.line), column \(error.column)"), range: error.range)
+            )
+        }
+        if let tree {
+            for node in tree.duplicateKeys {
+                let key = tree.key(node) ?? ""
+                issues.append(
+                    Issue(
+                        id: 0, severity: .warning, message: String(localized: "“\(key)” appears more than once here. Only the last one counts."),
+                        place: tree.path(node).expression, range: tree.keyRange(node) ?? tree.range(node), node: node))
+            }
+            for problem in report?.problems ?? [] {
+                issues.append(
+                    Issue(
+                        id: 0, severity: .error, message: problem.message,
+                        place: problem.path.isRoot ? String(localized: "Top level") : problem.path.expression,
+                        range: problem.range, node: problem.node, problem: problem))
+            }
+        }
+        issues.sort { $0.range.lowerBound < $1.range.lowerBound }
+        for index in issues.indices { issues[index].id = index }
+        issueCount = issues.count + (report.map { $0.total - $0.problems.count } ?? 0)
+        var nodes: Set<JSONTree.Node> = []
+        for issue in issues {
+            var current = issue.node
+            while let node = current, nodes.insert(node).inserted { current = tree?.parent(node) }
+        }
+        issueNodes = nodes
+        let selected = self.issues.first { $0.id == selectedIssue }
+        selectedIssue = selected.flatMap { old in issues.first { $0.message == old.message && $0.place == old.place }?.id }
+        self.issues = issues
+        if !isReadOnlyText {
+            editor.setMarks(issues.map { EditorMark(range: source.utf16Range(of: $0.range), severity: $0.severity, message: $0.message) })
+        }
+    }
+
+    // MARK: Changing the document
+
+    func format(_ style: JSONFormatter.Style? = nil, sortsKeys: Bool = false, name: String) {
+        guard let tree, isCurrent else {
+            Platform.beep()
+            return
+        }
+        // Sorting keeps a document that's on one line on one line.
+        let current: JSONFormatter.Style = tree.source.bytes.contains(0x0A) || tree.count == 1 ? .pretty(Preferences.indent) : .minified
+        let formatter = JSONFormatter(style: style ?? current, sortsKeys: sortsKeys)
+        slots[.format] = Task {
+            guard let formatted = await Self.format(tree, formatter), !Task.isCancelled, isCurrent, self.tree?.source == tree.source else { return }
+            guard formatted != tree.source else { return }
+            let isSameOrder = !sortsKeys
+            let node = selection
+            replaceText(with: formatted, name: name)
+            // The same value stays selected, and laying out doesn't renumber values.
+            if isSameOrder, mode == .text, !isReadOnlyText, let node, let new = try? JSONTree.parse(formatted), node < new.count, node != JSONTree.root {
+                let start = formatted.utf16Offset(ofByte: new.range(node).lowerBound)
+                editor.show(NSRange(location: start, length: 0))
+            }
+        }
+    }
+
+    @concurrent
+    private static func format(_ tree: JSONTree, _ formatter: JSONFormatter) async -> SourceText? {
+        try? formatter.format(tree)
+    }
+
+    /// Makes a change to the tree. The edit must come from the current ``tree``.
+    func apply(_ edit: TextEdit?, name: String) {
+        guard let edit, canEditTree else {
+            Platform.beep()
+            return
+        }
+        if isReadOnlyText {
+            replaceText(with: analysis.source.replacing(edit.range, with: edit.replacement), name: name)
+        } else {
+            editor.replace(analysis.source.utf16Range(of: edit.range), with: edit.replacement, name: name)
+            analyze(delay: .zero)
+        }
+    }
+
+    /// Fills an empty document with a file's text.
+    func insertContents(of url: URL) {
+        Task {
+            let contents = await JSONFileReader.read(url)
+            if let failure = contents.failure {
+                notify(failure)
+            } else if analysis.isBlank {
+                replaceText(with: contents.text, name: String(localized: "Insert File"))
+            }
+        }
+    }
+
+    /// Replaces all the text, as one change that Undo reverts.
+    private func replaceText(with text: SourceText, name: String) {
+        // Minifying, or undoing Format, can leave a line that's too long to edit.
+        let reason = Self.readerReason(size: text.count, longestLine: text.longestLine)
+        if !isReadOnlyText, reason == nil {
+            editor.replace(NSRange(location: 0, length: editor.length), with: text.string, name: name)
+            analyze(delay: .zero)
+            return
+        }
+        let old = currentText
+        undoManager?.registerUndo(withTarget: self) { session in
+            session.replaceText(with: old, name: name)
+        }
+        undoManager?.setActionName(name)
+        revision += 1
+        let previous = DocumentAnalysis.Previous(rows: rows, selection: selection)
+        let fileName = fileURL?.lastPathComponent
+        let treatsAsSchema = treatsAsSchema
+        // The text counts right away, in case it's saved before it's analyzed.
+        analysis.source = text
+        if let reason { readerReason = reason }
+        isCurrent = false
+        slots[.analysis] = Task {
+            guard let analysis = try? await DocumentAnalysis.make(text, fileName: fileName, treatsAsSchema: treatsAsSchema, previous: previous),
+                !Task.isCancelled
+            else { return }
+            readerReason = Self.readerReason(analysis)
+            editor.load(readerReason == nil ? text.string : "")
+            isCurrent = true
+            show(analysis)
+        }
+    }
+
+    // MARK: Notices
+
+    func notify(_ message: String) {
+        notice = Notice(message: message)
+        Platform.announce(message)
+    }
+
+    func dismissNotice(_ id: Notice.ID) {
+        if notice?.id == id { notice = nil }
+    }
+}
+
+/// Rows that appeared or went away, for a list to animate.
+struct RowChange: Equatable {
+    let id = UUID()
+    var rows: Range<Int>
+    var isInsertion: Bool
+}

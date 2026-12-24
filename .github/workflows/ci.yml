@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Only the newest commit on a branch matters, and hosted Xcode 27 runners are scarce.
+  cancel-in-progress: true
+
+# Runs on GitHub's hosted `xcode-27` image (Apple silicon, macOS 27, Xcode 27.0–27.3), the only
+# hosted image with Xcode 27. To run on a self-hosted Mac instead, set the repository variables
+# BRACKET_RUNNER (a runner label) and BRACKET_DEVELOPER_DIR (that Mac's Xcode 27.3 or later).
+env:
+  # xcprojformatter, which checks the project file, ships only with Xcode 27.3 and later.
+  DEVELOPER_DIR: ${{ vars.BRACKET_DEVELOPER_DIR || '/Applications/Xcode_27.3.app/Contents/Developer' }}
+
+jobs:
+  ci:
+    # One job, so each run waits for a single runner. Every check runs even if an earlier one
+    # failed, so one push reports all of them.
+    name: Lint, test and build
+    runs-on: ${{ vars.BRACKET_RUNNER || 'xcode-27' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Check project.xcproj is canonical
+        run: Scripts/check-project-format.sh
+      - name: Lint Swift formatting
+        if: ${{ !cancelled() }}
+        run: Scripts/format.sh --lint
+      - name: Test BracketCore
+        if: ${{ !cancelled() }}
+        working-directory: BracketCore
+        run: swift test --force-resolved-versions
+      - name: Build Bracket (Release, ad-hoc signed)
+        id: build
+        if: ${{ !cancelled() }}
+        run: >-
+          xcodebuild -project Bracket.xcodeproj -scheme Bracket -configuration Release
+          -destination 'generic/platform=macOS' -derivedDataPath .build/DerivedData
+          -onlyUsePackageVersionsFromResolvedFile -quiet build
+      - name: Verify the ad-hoc signature, hardened runtime and App Sandbox
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          app=.build/DerivedData/Build/Products/Release/Bracket.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | tee "$RUNNER_TEMP/codesign.txt"
+          grep -q 'Signature=adhoc' "$RUNNER_TEMP/codesign.txt"
+          grep -q 'flags=.*runtime' "$RUNNER_TEMP/codesign.txt"
+          codesign --display --entitlements - --xml "$app" > "$RUNNER_TEMP/entitlements.plist"
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$RUNNER_TEMP/entitlements.plist")" = true ]
+          # The app never goes online (docs/decisions/0004-schemas-and-references.md).
+          ! grep -q 'com.apple.security.network' "$RUNNER_TEMP/entitlements.plist"
+      # The image includes the iOS and visionOS SDKs, and building for a generic device needs no
+      # simulator.
+      - name: Build Bracket for iPhone and iPad
+        if: ${{ !cancelled() }}
+        run: >-
+          xcodebuild -project Bracket.xcodeproj -scheme Bracket -configuration Release
+          -destination 'generic/platform=iOS' -derivedDataPath .build/DerivedData
+          -onlyUsePackageVersionsFromResolvedFile CODE_SIGNING_ALLOWED=NO -quiet build
+      - name: Build Bracket for Apple Vision Pro
+        if: ${{ !cancelled() }}
+        run: >-
+          xcodebuild -project Bracket.xcodeproj -scheme Bracket -configuration Release
+          -destination 'generic/platform=visionOS' -derivedDataPath .build/DerivedData
+          -onlyUsePackageVersionsFromResolvedFile CODE_SIGNING_ALLOWED=NO -quiet build
