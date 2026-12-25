@@ -6,9 +6,9 @@ one app record. [release.md](release.md) covers sending builds.
 | Field | Value |
 |---|---|
 | Name | Bracket: JSON Editor |
-| Subtitle | Edit and check JSON |
+| Subtitle | Format, compare, and validate |
 | Bundle ID | `us.atlasapps.apps.bracket` |
-| SKU | `bracket` |
+| SKU | `us.atlasapps.apps.bracket` |
 | Primary language | English (U.S.) |
 | Category | Developer Tools; secondary: Productivity |
 | Price | Free, in every country and region |
@@ -24,7 +24,7 @@ Find what’s wrong in your JSON. Read it as text or a tree, edit it, and check 
 
 ## Keywords
 
-schema,validator,formatter,viewer,minify,pretty print,tree,compare,diff,api,developer,lint,pointer
+schema,validator,formatter,viewer,minify,pretty print,tree,diff,api,developer,lint,pointer,sort
 
 ## Description
 
@@ -58,9 +58,9 @@ Bracket validates with JSON Schema Draft 2020-12. It shows schemas written for o
 
 Answer **No, we do not collect data from this app**. The privacy label then says Data Not Collected.
 
-## Age rating
+## Age rating and content rights
 
-Answer No or None to everything. Bracket shows only the user’s own files. The rating is 4+.
+Answer No or None to everything, which gives a rating of 4+. For content rights, answer that Bracket doesn’t contain, show, or access third-party content.
 
 ## Export compliance
 
