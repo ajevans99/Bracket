@@ -62,6 +62,16 @@ struct SchemaOutlineView: View {
                     SchemaLine(line: line, isExpanded: outline.expanded.contains(line.id)) { outline.toggle(line.id) }
                         .tag(line.id)
                         .listRowSeparator(.hidden)
+                        #if !os(macOS)
+                    // Like the tree's. The system's solid color hides Required and shows
+                    // through the sidebars, and its white text needs that color behind it.
+                    .foregroundStyle(Color(uiColor: .label), Color(uiColor: .secondaryLabel))
+                    .listRowBackground(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(line.id == outline.selection ? AnyShapeStyle(.tint.opacity(0.18)) : AnyShapeStyle(.clear))
+                            .padding(.horizontal, 6)
+                    )
+                        #endif
                         .id(line.id)
                         .contextMenu {
                             Button("Copy JSON Pointer") { Platform.copy(outline.schema.tree.path(line.item.node).pointer) }
