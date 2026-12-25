@@ -1,0 +1,115 @@
+name: Release
+
+# Sends Bracket to TestFlight for Mac, iPhone and iPad, and Apple Vision Pro. Pushing a tag vX.Y.Z,
+# or publishing a GitHub release with a new one, starts it; the tag must match MARKETING_VERSION in
+# Config/Project.xcconfig. Running it by hand signs the builds but doesn't upload them unless you
+# ask it to. See docs/release.md.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: Upload to TestFlight
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+# App Store Connect accepts only release versions of Xcode. BRACKET_RELEASE_RUNNER and
+# BRACKET_RELEASE_DEVELOPER_DIR are separate from CI's variables so that a self-hosted runner for
+# pull requests never gets the App Store Connect key.
+env:
+  DEVELOPER_DIR: ${{ vars.BRACKET_RELEASE_DEVELOPER_DIR || '/Applications/Xcode_27.1.app/Contents/Developer' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  testflight:
+    name: Build and send to TestFlight
+    runs-on: ${{ vars.BRACKET_RELEASE_RUNNER || 'xcode-27' }}
+    timeout-minutes: 90
+    # Holds the App Store Connect key, and allows only v* tags and main.
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    env:
+      # The attempt is part of it because App Store Connect takes each build number only once.
+      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+      UPLOAD: ${{ github.event_name == 'push' || inputs.upload }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag against MARKETING_VERSION
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: Scripts/release/version.sh ${TAG:+"$TAG"} | tee -a "$GITHUB_OUTPUT"
+      - name: Set up the App Store Connect key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+            [ -n "${!name}" ] || { echo "::error::Add the secret $name to the release environment. See docs/release.md."; missing=1; }
+          done
+          [ -z "${missing:-}" ] || exit 1
+          umask 077
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/asc-key.p8"
+      - name: Test BracketCore
+        working-directory: BracketCore
+        run: swift test --force-resolved-versions
+      - name: Build, sign and upload
+        env:
+          ASC_KEY_PATH: ${{ runner.temp }}/asc-key.p8
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: |
+          options=(--build-number "$BUILD_NUMBER")
+          if [ "$UPLOAD" = true ]; then options+=(--upload); fi
+          Scripts/release/appstore.sh "${options[@]}"
+      - name: Summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$UPLOAD" = true ]; then
+            echo "Sent Bracket $VERSION ($BUILD_NUMBER) to App Store Connect." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Built and signed Bracket $VERSION ($BUILD_NUMBER) without uploading it." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/asc-key.p8"
+
+  release:
+    name: Create the GitHub release
+    needs: testflight
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create it, unless publishing it started this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.testflight.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
+          options=(--verify-tag --generate-notes --title "Bracket ${TAG#v}")
+          if [ "$PRERELEASE" = true ]; then options+=(--prerelease); fi
+          gh release create "$TAG" "${options[@]}"
