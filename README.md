@@ -8,7 +8,7 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
 [swift-json-schema](https://github.com/ajevans99/swift-json-schema). It's a companion to
 [Tablet](https://github.com/ajevans99/Tablet), a SQLite browser.
 
-> **Status:** Version 0.1 is in development, and there are no downloads yet. To try it,
+> **Status:** Version 0.1 is in testing, and there are no public downloads yet. To try it,
 > [build it from source](#build-run-and-test). [docs/decisions](docs/decisions/README.md) explains
 > how it works and why.
 
@@ -16,9 +16,9 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
 
 - **Text and tree.** Choose View > Text (⌘1) or View > Tree (⌘2). Both edit the same document, and
   the value you select in one stays selected in the other.
-- **Open** a file, drag one in, or choose File > New from Clipboard (⌥⌘N) to start from JSON you've
-  copied. Bracket saves files in the encoding they came in, and leaves the layout of what you don't
-  edit alone.
+- **Open** a file or drag one in. To start from JSON you've copied, paste it into a new document or,
+  on a Mac, choose File > New from Clipboard (⌥⌘N). Bracket saves files in the encoding they came
+  in, and leaves the layout of what you don't edit alone.
 - **Edit in the tree.** Select a value and change its key, type, or value in the inspector (⌃⌘I).
   Control-click a row to add, duplicate, or delete. Numbers keep the digits you typed, however many
   there are.
@@ -83,7 +83,7 @@ Some things have limits:
 
 | Action | Shortcut |
 |---|---|
-| New from Clipboard | ⌥⌘N |
+| New from Clipboard (Mac) | ⌥⌘N |
 | Jump To | ⌘K |
 | Show as text, tree, or outline | ⌘1, ⌘2, ⌘3 |
 | Find in text, or search the tree | ⌘F |
@@ -127,3 +127,4 @@ cd BracketCore && swift test
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the checks that CI runs and where code lives.
+[docs/release.md](docs/release.md) covers releases.

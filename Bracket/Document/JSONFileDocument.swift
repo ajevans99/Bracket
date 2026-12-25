@@ -105,27 +105,18 @@ enum NewDocument {
         if let url = configuration.fileURL, FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) { return nil }
         defer { pendingText = nil }
         #if !os(macOS)
-        switch context.creationSource {
-        case .clipboard?: return clipboardText ?? ""
-        case .sample?: return SampleDocument.order
-        default: break
-        }
+        if context.creationSource == .sample { return SampleDocument.order }
         #endif
         return pendingText ?? ""
     }
 
-    static var clipboardText: String? {
-        #if os(macOS)
-        NSPasteboard.general.string(forType: .string)
-        #else
-        UIPasteboard.general.string
-        #endif
-    }
+    #if os(macOS)
+    static var clipboardText: String? { NSPasteboard.general.string(forType: .string) }
+    #endif
 }
 
 #if !os(macOS)
 extension DocumentCreationSource {
-    static let clipboard = DocumentCreationSource(id: "clipboard")
     static let sample = DocumentCreationSource(id: "sample")
 }
 #endif

@@ -63,8 +63,8 @@ struct BracketApp: App {
         }
         #else
         DocumentGroupLaunchScene("Bracket") {
+            // Two at most: SwiftUI moves more into a menu, where they can't create documents.
             NewDocumentButton("New Document", contentType: .json)
-            NewDocumentButton("New from Clipboard", contentType: .json, source: .clipboard)
             NewDocumentButton("New from Sample", contentType: .json, source: .sample)
         } background: {
             LaunchBackground()
