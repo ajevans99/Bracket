@@ -18,21 +18,45 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 final class SceneDelegate: NSObject, UIWindowSceneDelegate {
-    /// Files waiting for the windows they'll open in.
-    private static var waiting: [URL] = []
-    private var opening: Task<Void, Never>?
-
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        guard !Self.waiting.isEmpty, options.urlContexts.isEmpty, let scene = scene as? UIWindowScene else { return }
-        open(Self.waiting.removeFirst(), in: scene)
+        guard options.urlContexts.isEmpty, let scene = scene as? UIWindowScene else { return }
+        DocumentOpener.connected(scene)
     }
 
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
         guard let url = contexts.first(where: { $0.url.isFileURL })?.url, let scene = scene as? UIWindowScene else { return }
-        open(url, in: scene)
+        DocumentOpener.open(url, in: scene)
+    }
+}
+
+/// Opens documents from places that SwiftUI doesn't open them from.
+enum DocumentOpener {
+    /// Files waiting for the windows they'll open in.
+    private static var waiting: [URL] = []
+    private static var opening: Task<Void, Never>?
+
+    static func connected(_ scene: UIWindowScene) {
+        guard !waiting.isEmpty else { return }
+        open(waiting.removeFirst(), in: scene)
     }
 
-    private func open(_ url: URL, in scene: UIWindowScene) {
+    /// Saves text as a new document in Bracket's folder, and opens it.
+    static func open(newDocumentWith text: String) throws {
+        let name = String(localized: "Untitled")
+        let folder = URL.documentsDirectory
+        let names = ["\(name).json"] + (2...1_000).map { "\(name) \($0).json" }
+        let url = names.lazy.map { folder.appending(path: $0) }.first { !FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
+        guard let url else { throw CocoaError(.fileWriteFileExists) }
+        try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first {
+            open(url, in: scene)
+        } else {
+            waiting.append(url)
+        }
+    }
+
+    static func open(_ url: URL, in scene: UIWindowScene) {
         // One at a time: a document that's still opening or closing can't be replaced.
         opening = Task { [previous = opening] in
             await previous?.value
@@ -41,7 +65,7 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
                 guard document.fileURL.stableFilePath != url.stableFilePath else { return }
                 guard let back = controller.navigationItem.backAction else {
                     // On Apple Vision Pro, a window keeps its document.
-                    Self.waiting.append(url)
+                    waiting.append(url)
                     UIApplication.shared.activateSceneSession(for: UISceneSessionActivationRequest())
                     return
                 }
@@ -61,7 +85,7 @@ final class SceneDelegate: NSObject, UIWindowSceneDelegate {
         }
     }
 
-    private func wait(until condition: @MainActor () -> Bool) async -> Bool {
+    private static func wait(until condition: @MainActor () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(10)
         while !condition() {
             guard ContinuousClock.now < deadline else { return false }

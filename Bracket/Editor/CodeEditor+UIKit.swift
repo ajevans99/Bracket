@@ -97,6 +97,12 @@ struct CodeEditor: UIViewRepresentable {
             self.textView?.gutter.setNeedsDisplay()
         }
 
+        func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let url = LinkFinder.link(in: textView.textStorage.string as NSString, at: range.location) else { return nil }
+            let open = UIAction(title: String(localized: "Open Link"), image: UIImage(systemName: "safari")) { _ in Platform.open(url) }
+            return UIMenu(children: [open] + suggestedActions)
+        }
+
         func textViewDidChangeSelection(_ textView: UITextView) {
             guard !isLoading else { return }
             model.selectionChanged(to: textView.selectedRange, in: textView.textStorage.string as NSString)
@@ -150,7 +156,7 @@ final class EditorUITextView: UITextView, EditorTextView {
 
     init(font: UIFont) {
         styler = EditorStyler(font: font)
-        let layoutManager = NSLayoutManager()
+        let layoutManager = EditorLayoutManager()
         // Lays out what's on screen without everything above it.
         layoutManager.allowsNonContiguousLayout = true
         storage.addLayoutManager(layoutManager)
@@ -158,6 +164,7 @@ final class EditorUITextView: UITextView, EditorTextView {
         container.widthTracksTextView = true
         layoutManager.addTextContainer(container)
         super.init(frame: .zero, textContainer: container)
+        NotificationCenter.default.addObserver(self, selector: #selector(restyleAll), name: .appearanceChanged, object: nil)
     }
 
     @available(*, unavailable)
@@ -258,7 +265,16 @@ final class EditorUITextView: UITextView, EditorTextView {
         }
     }
 
-    func marksChanged(from old: [EditorMark]) {
+    func restyle(_ ranges: [NSRange]) {
+        for range in ranges where textStorage.length > 0 {
+            let location = min(range.location, textStorage.length - 1)
+            styler.invalidate(NSRange(location: location, length: min(range.length, textStorage.length - location)), in: textStorage)
+        }
+        setNeedsLayout()
+        gutter.setNeedsDisplay()
+    }
+
+    @objc func restyleAll() {
         styler.invalidate()
         setNeedsLayout()
         gutter.setNeedsDisplay()

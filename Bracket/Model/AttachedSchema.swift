@@ -16,8 +16,9 @@ final class AttachedSchema: Identifiable {
         case failed(String)
     }
 
-    /// `nil` for a draft.
+    /// `nil` for a draft, and for a schema that comes with Bracket.
     let url: URL?
+    let isBuiltIn: Bool
     let name: String
     private(set) var state = State.loading
     private(set) var validator: SchemaValidator?
@@ -61,6 +62,7 @@ final class AttachedSchema: Identifiable {
 
     init(url: URL) {
         self.url = url
+        isBuiltIn = false
         name = url.lastPathComponent
         hasAccess = url.startAccessingSecurityScopedResource()
         watcher = FileWatcher(url: url) { [weak self] in self?.load() }
@@ -77,12 +79,22 @@ final class AttachedSchema: Identifiable {
     /// - Parameter isEdited: Whether someone has worked on the draft since Bracket made it.
     init(draft: String, name: String, isEdited: Bool = false) {
         url = nil
+        isBuiltIn = false
         self.name = name
         self.draft = SourceText(draft)
         self.isEdited = isEdited
     }
 
-    var isDraft: Bool { url == nil }
+    /// A schema that comes with Bracket, to read and not change.
+    init(builtIn text: String, name: String) {
+        url = nil
+        isBuiltIn = true
+        self.name = name
+        draft = SourceText(text)
+        isReadOnly = true
+    }
+
+    var isDraft: Bool { url == nil && !isBuiltIn }
 
     var document: SchemaDocument? {
         if case .ready(let document) = state { document } else { nil }
@@ -206,6 +218,7 @@ final class AttachedSchema: Identifiable {
                     return
                 }
                 guard !Task.isCancelled else { return }
+                editor?.setStructure(document.tree)
                 editor?.setMarks(problems.map { EditorMark(range: text.utf16Range(of: $0.range), severity: .error, message: $0.message) })
                 (validator, self.failure, syntaxError) = (prepared, failure, nil)
                 state = .ready(document)

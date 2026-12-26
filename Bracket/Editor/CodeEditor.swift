@@ -131,6 +131,7 @@ final class EditorContainer: NSView {
         textView.delegate = coordinator
         textView.textStorage?.delegate = coordinator
         textView.textContentStorage?.delegate = coordinator.styler
+        textView.textLayoutManager?.delegate = coordinator.styler
 
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -142,6 +143,7 @@ final class EditorContainer: NSView {
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         center.addObserver(self, selector: #selector(scrolled), name: NSView.frameDidChangeNotification, object: textView)
+        center.addObserver(textView, selector: #selector(EditorNSTextView.restyleAll), name: .appearanceChanged, object: nil)
 
         scrollView.frame = bounds
         scrollView.autoresizingMask = [.width, .height]
@@ -268,10 +270,41 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         scrollRangeToVisible(NSRange(location: range.location, length: min(range.length, 200)))
     }
 
-    func marksChanged(from old: [EditorMark]) {
-        guard let textStorage, let model else { return }
-        EditorStyler.restyle(textStorage, marks: old + model.marks)
+    func restyle(_ ranges: [NSRange]) {
+        guard let textStorage else { return }
+        EditorStyler.restyle(textStorage, ranges)
         container?.gutter.needsDisplay = true
+    }
+
+    @objc func restyleAll() {
+        guard let textStorage else { return }
+        restyle([NSRange(location: 0, length: textStorage.length)])
+    }
+
+    /// ⌘-click opens a link, like in other editors.
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command), let url = link(at: event) {
+            Platform.open(url)
+        } else {
+            super.mouseDown(with: event)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard let menu, let url = link(at: event) else { return menu }
+        let item = NSMenuItem(title: String(localized: "Open Link"), action: #selector(openLink), keyEquivalent: "")
+        item.target = self
+        item.representedObject = url
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    @objc private func openLink(_ item: NSMenuItem) { if let url = item.representedObject as? URL { Platform.open(url) } }
+
+    private func link(at event: NSEvent) -> URL? {
+        LinkFinder.link(in: string as NSString, at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)))
     }
 
     func startFind() {

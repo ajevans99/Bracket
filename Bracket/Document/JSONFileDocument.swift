@@ -109,10 +109,6 @@ enum NewDocument {
         #endif
         return pendingText ?? ""
     }
-
-    #if os(macOS)
-    static var clipboardText: String? { NSPasteboard.general.string(forType: .string) }
-    #endif
 }
 
 #if !os(macOS)

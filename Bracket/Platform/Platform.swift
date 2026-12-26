@@ -48,6 +48,24 @@ enum Platform {
         #endif
     }
 
+    /// On iPhone, iPad and Apple Vision Pro, reading it can ask for permission.
+    static var clipboardText: String? {
+        #if os(macOS)
+        NSPasteboard.general.string(forType: .string)
+        #else
+        UIPasteboard.general.string
+        #endif
+    }
+
+    /// Opens a link from a document in the browser or Mail. Only ever because someone asked to.
+    static func open(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        UIApplication.shared.open(url)
+        #endif
+    }
+
     /// Signals that something couldn't be done: the alert sound on the Mac, a haptic on iPhone.
     static func beep() {
         #if os(macOS)

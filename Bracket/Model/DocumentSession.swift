@@ -33,7 +33,7 @@ final class DocumentSession {
         var message: String
     }
 
-    private enum Slot { case analysis, search, places, format }
+    private enum Slot { case analysis, search, places, format, notes }
 
     // MARK: The document
 
@@ -103,9 +103,16 @@ final class DocumentSession {
     @ObservationIgnored private var report: ValidationReport?
     @ObservationIgnored private var validatesAgain = false
 
+    /// What the schema says about values besides what's wrong. `nil` until that's known.
+    private(set) var notes: SchemaNotes?
+    private(set) var matcher = HighlightMatcher()
+    /// Set to show the rules for highlighting.
+    var showsRules = false
+
     private(set) var places: [DocumentPlace] = []
     @ObservationIgnored private var slots = TaskSlots<Slot>()
     @ObservationIgnored private var formatsObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var appearanceObserver: (any NSObjectProtocol)?
 
     init(contents: FileContents, fileURL: URL?) {
         encoding = contents.encoding
@@ -128,6 +135,10 @@ final class DocumentSession {
         formatsObserver = NotificationCenter.default.addObserver(forName: .checksFormatsChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.attached?.revalidate() }
         }
+        appearanceObserver = NotificationCenter.default.addObserver(forName: .appearanceChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateNotes() }
+        }
+        updateMatcher()
     }
 
     var tree: JSONTree? { analysis.tree }
@@ -188,6 +199,8 @@ final class DocumentSession {
         attached?.close(isDetaching: false)
         if let formatsObserver { NotificationCenter.default.removeObserver(formatsObserver) }
         formatsObserver = nil
+        if let appearanceObserver { NotificationCenter.default.removeObserver(appearanceObserver) }
+        appearanceObserver = nil
     }
 
     private static func readerReason(_ analysis: DocumentAnalysis) -> ReaderReason? {
@@ -255,11 +268,44 @@ final class DocumentSession {
             outline = nil
             if mode == .outline { mode = .text }
         }
+        if !isReadOnlyText { editor.setStructure(analysis.tree) }
         if !searchText.isEmpty { searchTextChanged() }
+        attachThemeSchema()
         report = nil
+        updateNotes()
         validate()
         updateIssues()
         findPlaces()
+    }
+
+    /// A theme's file says it's one, and Bracket has the schema.
+    private func attachThemeSchema() {
+        guard attached == nil, isTheme, fileURL.flatMap(SchemaMemory.schema(for:)) == nil else { return }
+        use(AttachedSchema(builtIn: ColorTheme.schemaText, name: "theme.schema.json"))
+    }
+
+    private func updateMatcher() {
+        let new = HighlightMatcher(highlightRules)
+        if new != matcher { matcher = new }
+        editor.setMatcher(new)
+    }
+
+    private func updateNotes() {
+        updateMatcher()
+        let isWanted = Appearance.shared.shows(.notes) || !matcher.isEmpty
+        guard isWanted, let tree, isCurrent, let schema = attached?.document, tree.source.count <= Limits.automaticValidation else {
+            slots[.notes] = nil
+            if attached?.document == nil || !isWanted {
+                notes = nil
+                editor.setNotes([])
+            }
+            return
+        }
+        slots[.notes] = Task {
+            guard let (notes, places) = await Self.notes(tree, schema), !Task.isCancelled, isCurrent, self.tree?.source == tree.source else { return }
+            self.notes = notes
+            if !isReadOnlyText { editor.setNotes(places) }
+        }
     }
 
     private func findPlaces() {
@@ -467,6 +513,10 @@ final class DocumentSession {
 
     private func attachRememberedSchema() {
         guard let fileURL else { return }
+        if let name = LaunchOptions.schemaName {
+            use(AttachedSchema(url: fileURL.deletingLastPathComponent().appending(path: name)))
+            return
+        }
         switch SchemaMemory.schema(for: fileURL) {
         case .file(let url)?: use(AttachedSchema(url: url))
         case .draft(let text, let isEdited)?: use(AttachedSchema(draft: text, name: draftName, isEdited: isEdited))
@@ -504,6 +554,7 @@ final class DocumentSession {
             report = nil
             needsValidation = false
             updateIssues()
+            updateNotes()
         }
     }
 
@@ -528,10 +579,18 @@ final class DocumentSession {
     private func use(_ schema: AttachedSchema) {
         attached?.close(isDetaching: true)
         attached = schema
-        schema.onChange = { [weak self] in self?.validate() }
+        schema.onChange = { [weak self] in
+            self?.validate()
+            self?.updateNotes()
+        }
         schema.documentURL = fileURL
         // A draft that comes from its own sheet is already loaded.
-        if case .loading = schema.state { schema.load() } else { validate() }
+        if case .loading = schema.state {
+            schema.load()
+        } else {
+            validate()
+            updateNotes()
+        }
     }
 
     /// The schema's editor is only hidden, and keys mustn't go on changing it.

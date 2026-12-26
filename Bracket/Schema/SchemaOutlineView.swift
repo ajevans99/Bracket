@@ -74,7 +74,7 @@ private struct SchemaBanner: View {
         } else if let message = schema.message, session.schemaMode == .outline || schema.editor == nil {
             // In the text, what's wrong is marked where it is.
             banner("\(message)", isWarning: true) {}
-        } else if schema.isReadOnly {
+        } else if schema.isReadOnly, !schema.isBuiltIn {
             banner("Bracket doesn’t have permission to change this file.", isWarning: false) {
                 Button("Attach Again…") { session.request(.schema) }
             }

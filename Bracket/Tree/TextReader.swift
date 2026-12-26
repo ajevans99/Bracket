@@ -16,6 +16,7 @@ struct TextReader: View {
     private struct Load: Hashable {
         var source: Int
         var columns: Int
+        var appearance = 0
     }
 
     var body: some View {
@@ -23,7 +24,8 @@ struct TextReader: View {
             if let lines {
                 UnderBars {
                     RowList(
-                        count: lines.count, rowHeight: Self.fontSize * 1.5, version: AnyHashable(Load(source: lines.source.count, columns: lines.columns)),
+                        count: lines.count, rowHeight: Self.fontSize * 1.5,
+                        version: AnyHashable(Load(source: lines.source.count, columns: lines.columns, appearance: Appearance.shared.version)),
                         isSelectable: false
                     ) { row, _ in
                         ReaderRow(lines: lines, row: row, fontSize: Self.fontSize)

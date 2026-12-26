@@ -24,6 +24,21 @@ struct FormatCommands: View {
     }
 }
 
+/// What's highlighted, and taking on a theme's file.
+struct LookCommands: View {
+    var session: DocumentSession?
+
+    var body: some View {
+        Section {
+            Button("Highlight Rules…", systemImage: "highlighter") { session?.showsRules = true }
+                .disabled(session == nil)
+            if let session, session.isTheme {
+                Button("Use as Theme", systemImage: "paintpalette") { session.useAsTheme() }
+            }
+        }
+    }
+}
+
 /// Everything to do with the document's schema.
 struct SchemaCommands: View {
     var session: DocumentSession?
@@ -142,6 +157,8 @@ struct BracketCommands: Commands {
             FormatCommands(session: session)
             Divider()
             SchemaCommands(session: session)
+            Divider()
+            LookCommands(session: session)
         }
     }
 
@@ -195,6 +212,7 @@ struct DocumentMenu: View {
                 Button("Compare With…", systemImage: "arrow.left.arrow.right") { session.request(.comparison) }
                     .disabled(session.tree == nil)
             }
+            LookCommands(session: session)
             Section {
                 Button("Settings", systemImage: "gear") { session.showsSettings = true }
             }

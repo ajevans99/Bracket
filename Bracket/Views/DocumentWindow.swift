@@ -233,6 +233,7 @@ struct SessionView: View {
             case "navigator": session.showsNavigator = true
             case "draft": session.showsDraft = true
             case "settings": session.showsSettings = true
+            case "rules": session.showsRules = true
             case "schema": session.subject = .schema
             case "compare":
                 let other = SampleDocument.order.replacing("shiped", with: "shipped").replacing("\"gift\": true,\n  ", with: "").replacing("120.0", with: "120")
@@ -415,9 +416,10 @@ private struct SessionModals: ViewModifier {
         content
             .modifier(FileChooser(session: session, isActive: !isCovered))
             .sheet(isPresented: $session.showsDraft) { SchemaDraftSheet(session: session) }
+            .sheet(isPresented: $session.showsRules) { HighlightRulesSheet(session: session) }
             #if !os(macOS)
         .sheet(item: $session.comparison) { ComparisonSheet(model: $0) }
-        .sheet(isPresented: $session.showsSettings) { SettingsSheet() }
+        .sheet(isPresented: $session.showsSettings) { SettingsSheet(session: session) }
         .sheet(isPresented: $session.showsNavigator) { NavigatorSheet(session: session) }
         // On iPhone the inspector is a sheet: the one `inspector` presents there doesn't show
         // a navigation bar.
@@ -435,7 +437,7 @@ private struct SessionModals: ViewModifier {
             if isCompact, isFocused { session.showsInspector = false }
         }
         // You can use the document behind the inspector, but nothing it shows appears over it.
-        .onChange(of: session.showsNavigator || session.showsSettings || session.showsDraft || session.comparison != nil) { _, isShown in
+        .onChange(of: session.showsNavigator || session.showsSettings || session.showsDraft || session.showsRules || session.comparison != nil) { _, isShown in
             if isCompact, isShown { session.showsInspector = false }
         }
             #endif

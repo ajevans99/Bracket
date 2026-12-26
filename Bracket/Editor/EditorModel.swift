@@ -10,6 +10,14 @@ struct EditorMark: Equatable {
     var message: String
 }
 
+/// What the schema says about a value in the editor.
+nonisolated struct EditorNote: Equatable, Sendable {
+    /// Where the value's key starts, or the value itself if it has none. In UTF-16 units, and moved
+    /// along as text before it changes.
+    var location: Int
+    var notes: ValueNotes
+}
+
 /// The text view behind a ``CodeEditor``, on either platform.
 protocol EditorTextView: AnyObject {
     var editorText: String { get }
@@ -20,7 +28,9 @@ protocol EditorTextView: AnyObject {
     ///
     /// - Parameter selects: Whether to select it, or only put the insertion point at its start.
     func show(_ range: NSRange, selects: Bool, takesFocus: Bool)
-    func marksChanged(from old: [EditorMark])
+    /// Styles the paragraphs with `ranges` in them again.
+    func restyle(_ ranges: [NSRange])
+    func restyleAll()
     func startFind()
     #if !os(macOS)
     /// Whether an input method is composing text.
@@ -42,6 +52,15 @@ final class EditorModel {
     /// Where each line starts, for line numbers and the insertion point's position.
     @ObservationIgnored private(set) var lines: LineIndex
     @ObservationIgnored private(set) var marks: [EditorMark] = []
+    /// In order.
+    @ObservationIgnored private(set) var notes: [EditorNote] = []
+    @ObservationIgnored private(set) var matcher = HighlightMatcher()
+    /// The brackets around the insertion point.
+    @ObservationIgnored private(set) var pair: [Int] = []
+    /// The text as a tree, unless it has changed since it was read.
+    @ObservationIgnored private var structure: JSONTree?
+    /// How many characters each level is indented by.
+    @ObservationIgnored private(set) var indentWidth = 2
     @ObservationIgnored private(set) var length: Int
     @ObservationIgnored private(set) var selectedRange = NSRange(location: 0, length: 0)
     /// The insertion point, for the status bar.
@@ -58,6 +77,7 @@ final class EditorModel {
         storedText = text
         length = text.utf16.count
         lines = LineIndex(text as NSString)
+        indentWidth = Self.indentWidth(of: text as NSString)
         #if !os(macOS)
         history.reset(text)
         history.revert = { [weak self] range, text in
@@ -80,7 +100,8 @@ final class EditorModel {
     func load(_ text: String) {
         length = text.utf16.count
         lines.reset(text as NSString)
-        marks = []
+        indentWidth = Self.indentWidth(of: text as NSString)
+        (marks, notes, pair, structure) = ([], [], [], nil)
         selectedRange = NSRange(location: 0, length: 0)
         #if !os(macOS)
         history.reset(text)
@@ -115,7 +136,75 @@ final class EditorModel {
         guard marks != self.marks else { return }
         let old = self.marks
         self.marks = marks
-        view?.marksChanged(from: old)
+        view?.restyle((old + marks).map(\.range))
+    }
+
+    func setNotes(_ notes: [EditorNote]) {
+        guard notes != self.notes else { return }
+        // Most stay where they were, so only what's between the ends that match is different.
+        let old = self.notes
+        let start = zip(old, notes).prefix { $0 == $1 }.count
+        let end = zip(old.dropFirst(start).reversed(), notes.dropFirst(start).reversed()).prefix { $0 == $1 }.count
+        self.notes = notes
+        let changed = old[start..<(old.count - end)] + notes[start..<(notes.count - end)]
+        if changed.count > 400 { view?.restyleAll() } else { view?.restyle(changed.map { NSRange(location: $0.location, length: 0) }) }
+    }
+
+    func setMatcher(_ matcher: HighlightMatcher) {
+        guard matcher != self.matcher else { return }
+        self.matcher = matcher
+        view?.restyleAll()
+    }
+
+    /// Call when the text has been read, to show which brackets go together.
+    func setStructure(_ tree: JSONTree?) {
+        structure = tree
+        updatePair()
+    }
+
+    private func updatePair() {
+        guard let structure else { return }
+        let source = structure.source
+        var node = structure.node(containing: source.byteOffset(ofUTF16: selectedRange.location))
+        if !structure.kind(node).isContainer { node = structure.parent(node) ?? node }
+        let range = structure.range(node)
+        let new = structure.kind(node).isContainer ? [range.lowerBound, range.upperBound - 1].map(source.utf16Offset(ofByte:)) : []
+        guard new != pair else { return }
+        let old = pair
+        pair = new
+        // Later, because the insertion point can move while TextKit is processing an edit.
+        Task { view?.restyle((old + new).map { NSRange(location: $0, length: 1) }) }
+    }
+
+    /// How far the first indented line is indented, which one level of nesting usually is.
+    private static func indentWidth(of text: NSString) -> Int {
+        var atLineStart = false
+        var width = 0
+        for index in 0..<min(text.length, 4_096) {
+            switch text.character(at: index) {
+            case 0x0A: (atLineStart, width) = (true, 0)
+            case 0x20 where atLineStart: width += 1
+            case 0x09 where atLineStart: return 1
+            case 0x0D: continue
+            default:
+                if atLineStart, width > 0 { return width }
+                atLineStart = false
+            }
+        }
+        return 2
+    }
+
+    /// The notes in a paragraph.
+    func notes(in range: NSRange) -> ArraySlice<EditorNote> {
+        func index(_ location: Int) -> Int {
+            var (low, high) = (0, notes.count)
+            while low < high {
+                let middle = (low + high) / 2
+                if notes[middle].location < location { low = middle + 1 } else { high = middle }
+            }
+            return low
+        }
+        return notes[index(range.location)..<index(NSMaxRange(range))]
     }
 
     func startFind() { view?.startFind() }
@@ -155,6 +244,15 @@ final class EditorModel {
             mark.range.location += delta
             return mark
         }
+        structure = nil
+        if range.location < 4_096 { indentWidth = Self.indentWidth(of: text) }
+        if delta != 0 || range.length > 0 {
+            pair = pair.compactMap { $0 < range.location ? $0 : $0 >= oldEnd ? $0 + delta : nil }
+            let first = notes.firstIndex { $0.location >= range.location } ?? notes.count
+            let last = notes[first...].firstIndex { $0.location >= oldEnd } ?? notes.count
+            if delta != 0 { for index in last..<notes.count { notes[index].location += delta } }
+            notes.removeSubrange(first..<last)
+        }
         // From here rather than the text view's delegate, which AppKit doesn't tell about Undo.
         onChange?()
     }
@@ -169,6 +267,7 @@ final class EditorModel {
         let column = distance > 10_000 ? distance + 1 : text.substring(with: NSRange(location: start, length: distance)).count + 1
         if self.line != line { self.line = line }
         if self.column != column { self.column = column }
+        updatePair()
         onSelectionChange?()
     }
 }

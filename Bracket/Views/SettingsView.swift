@@ -33,14 +33,7 @@ private struct SettingsSections: View {
         .onChange(of: checksFormats) { NotificationCenter.default.post(name: .checksFormatsChanged, object: nil) }
     }
 
-    private func footer(_ text: LocalizedStringKey) -> some View {
-        Text(text)
-            #if os(macOS)
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
-            #endif
-    }
+    private func footer(_ text: LocalizedStringKey) -> some View { Text(text).settingsFooter() }
 }
 
 extension Notification.Name {
@@ -51,22 +44,39 @@ extension Notification.Name {
 /// Bracket > Settings (⌘,).
 struct SettingsView: View {
     var body: some View {
-        Form { SettingsSections() }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .frame(width: 440)
-            .fixedSize(horizontal: false, vertical: true)
+        TabView {
+            Tab("General", systemImage: "gear") {
+                Form { SettingsSections() }
+                    .formStyle(.grouped)
+                    .scrollDisabled(true)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Tab("Colors", systemImage: "paintpalette") {
+                AppearanceSettings()
+                    .frame(height: 560)
+            }
+            Tab("Highlights", systemImage: "highlighter") {
+                HighlightRulesView()
+                    .frame(height: 480)
+            }
+        }
+        .frame(width: 480)
     }
 }
 #else
 /// Settings on iPhone, iPad and Apple Vision Pro, with what the Mac's About panel and Help menu
 /// offer.
 struct SettingsSheet: View {
+    var session: DocumentSession?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    NavigationLink("Colors") { page(AppearanceSettings(), "Colors") }
+                    NavigationLink("Highlight Rules") { page(HighlightRulesView(session: session), "Highlight Rules") }
+                }
                 SettingsSections()
                 Section("About") {
                     LabeledContent("Version", value: AppVersion.description)
@@ -86,6 +96,13 @@ struct SettingsSheet: View {
                 }
             }
         }
+    }
+
+    private func page(_ content: some View, _ title: LocalizedStringKey) -> some View {
+        content
+            .navigationTitle(title)
+            .toolbarTitleDisplayMode(.inline)
+            .toolbarRole(.navigationStack)
     }
 }
 

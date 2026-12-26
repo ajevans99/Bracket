@@ -36,7 +36,10 @@ struct TreeView: View {
                 RowList(
                     count: rows.count,
                     rowHeight: scaledRowHeight,
-                    version: AnyHashable(TreeVersion(rows: rows, issues: session.issues)),
+                    version: AnyHashable(
+                        TreeVersion(
+                            rows: rows, issues: session.issues, notes: session.notes?.nodes.count ?? 0, appearance: Appearance.shared.version,
+                            matcher: session.matcher)),
                     selection: session.selection.flatMap { rows.row(of: $0) },
                     change: session.rowChange,
                     scrollRequests: session.scrollRequests,
@@ -54,7 +57,10 @@ struct TreeView: View {
                     onDelete: { session.remove(rows[$0]) },
                     actions: { session.actions(for: rows[$0]) }
                 ) { row, isEmphasized in
-                    TreeRow(rows: rows, node: rows[row], issues: session.issueNodes, isEmphasized: isEmphasized) { session.toggle(row: row) }
+                    TreeRow(
+                        rows: rows, node: rows[row], issues: session.issueNodes, notes: session.notes?[rows[row]] ?? [], matcher: session.matcher,
+                        isEmphasized: isEmphasized
+                    ) { session.toggle(row: row) }
                 }
             }
             .overlay {
@@ -101,12 +107,18 @@ nonisolated private struct TreeVersion: Hashable {
     private var count: Int
     private var isFiltered: Bool
     private var issues: [Issue]
+    private var notes: Int
+    private var appearance: Int
+    private var matcher: HighlightMatcher
 
-    init(rows: TreeRows, issues: [Issue]) {
+    init(rows: TreeRows, issues: [Issue], notes: Int, appearance: Int, matcher: HighlightMatcher) {
         tree = rows.tree.source.bytes.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) }
         count = rows.count
         isFiltered = rows.isFiltered
         self.issues = issues
+        self.notes = notes
+        self.appearance = appearance
+        self.matcher = matcher
     }
 }
 
@@ -115,6 +127,8 @@ private struct TreeRow: View {
     var rows: TreeRows
     var node: JSONTree.Node
     var issues: Set<JSONTree.Node>
+    var notes: ValueNotes
+    var matcher: HighlightMatcher
     var isEmphasized: Bool
     var toggle: () -> Void
 
@@ -127,9 +141,12 @@ private struct TreeRow: View {
     var body: some View {
         let tree = rows.tree
         let kind = tree.kind(node)
+        let effect = matcher.effect(for: node, in: tree, notes: notes)
+        let isDim = effect == .dim || (notes.contains(.isDefault) && Appearance.shared.shows(.notes))
         HStack(spacing: 6) {
             chevron
-            key
+            key(isDim: isDim)
+                .bold(effect == .bold)
                 .layoutPriority(1)
             if kind.isContainer {
                 Text(TreeCount.text(tree.childCount(node), kind))
@@ -139,10 +156,14 @@ private struct TreeRow: View {
                         .foregroundStyle(style(.tertiary))
                 }
             } else {
-                Text(verbatim: value)
-                    .foregroundStyle(isEmphasized ? AnyShapeStyle(.white) : AnyShapeStyle(JSONPalette.color(for: kind)))
+                plainValue(kind, isDim: isDim, isBold: effect == .bold)
             }
             Spacer(minLength: 4)
+            if Appearance.shared.shows(.notes), let label = notes.label {
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(style(.secondary))
+            }
             if issues.contains(node) {
                 Image(systemName: isIssueInside ? "circle.fill" : "exclamationmark.circle.fill")
                     .font(isIssueInside ? .system(size: 6) : .body)
@@ -152,6 +173,14 @@ private struct TreeRow: View {
         }
         .lineLimit(1)
         .truncationMode(.tail)
+        .background {
+            if let tint = effect?.background, !isEmphasized {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color(tint))
+                    .padding(.leading, 18)
+                    .padding(.vertical, 2)
+            }
+        }
         .padding(.leading, CGFloat(min(tree.depth(node), 40)) * Self.indent)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(.rect)
@@ -181,11 +210,34 @@ private struct TreeRow: View {
         }
     }
 
-    @ViewBuilder private var key: some View {
+    /// Text, a number, or the like, and what it stands for.
+    @ViewBuilder private func plainValue(_ kind: JSONKind, isDim: Bool, isBold: Bool) -> some View {
+        let appearance = Appearance.shared
+        let part = JSONPalette.part(for: kind)
+        let meaning = rows.tree.recognized(node)
+        if case .color(let color, let opacity)? = meaning, appearance.shows(.swatches) { ColorSwatch(color: color, opacity: opacity) }
+        Text(verbatim: value)
+            .fontWeight(appearance.theme[part].bold || isBold ? .semibold : nil)
+            .italic(appearance.theme[part].italic)
+            .underline(meaning?.isLink == true)
+            .foregroundStyle(isEmphasized ? AnyShapeStyle(.white) : AnyShapeStyle(JSONPalette.color(isDim ? .punctuation : part)))
+        if case .date(let date, let hasTime)? = meaning, appearance.shows(.dates) {
+            Text(ReadableDate.text(date, hasTime: hasTime))
+                .foregroundStyle(style(.secondary))
+                // Easier to read than the value, which is cut short first.
+                .layoutPriority(0.5)
+        }
+    }
+
+    @ViewBuilder private func key(isDim: Bool) -> some View {
         if let key = rows.tree.key(node) {
+            let look = Appearance.shared.theme[.key]
+            let showsNotes = Appearance.shared.shows(.notes)
             Text(verbatim: key.count > 200 ? key.prefix(200) + "…" : key)
-                .fontWeight(.medium)
-                .foregroundStyle(style(.primary, onSelection: 1))
+                .fontWeight(look.bold ? .semibold : .medium)
+                .italic(look.italic || (showsNotes && notes.contains(.isUnknown)))
+                .strikethrough(showsNotes && notes.contains(.isDeprecated))
+                .foregroundStyle(isEmphasized ? AnyShapeStyle(.white) : AnyShapeStyle(JSONPalette.color(isDim ? .punctuation : .key)))
         } else if node == JSONTree.root {
             Image(systemName: rows.tree.kind(node).symbolName)
                 .foregroundStyle(style(.secondary))
@@ -216,6 +268,33 @@ private struct TreeRow: View {
 
     private func style(_ style: HierarchicalShapeStyle, onSelection opacity: Double = 0.75) -> AnyShapeStyle {
         isEmphasized ? AnyShapeStyle(.white.opacity(opacity)) : AnyShapeStyle(style)
+    }
+}
+
+/// The color a value stands for.
+struct ColorSwatch: View {
+    var color: ThemeColor
+    var opacity = 1.0
+    @ScaledMetric(relativeTo: .body) private var side = 13.0
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 3)
+            .fill(Color(PlatformColor(color, opacity: opacity)))
+            .strokeBorder(.secondary, lineWidth: 0.5)
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
+    }
+}
+
+extension RecognizedValue {
+    var isLink: Bool { if case .link = self { true } else { false } }
+}
+
+extension ValueNotes {
+    /// For the ones worth pointing out in words. Values that match the default only recede.
+    var label: String? {
+        if contains(.isDeprecated) { return String(localized: "Deprecated") }
+        return contains(.isUnknown) ? String(localized: "Not in schema") : nil
     }
 }
 

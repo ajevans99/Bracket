@@ -54,12 +54,16 @@ enum DocumentOpener {
     }
 
     static func newFromClipboard() {
-        guard let text = NewDocument.clipboardText else {
+        guard let text = Platform.clipboardText else {
             NSSound.beep()
             return
         }
+        open(newDocumentWith: text)
+    }
+
+    static func open(newDocumentWith text: String) {
         NewDocument.pendingText = text
-        newDocument?(contentType: .json)
+        if let newDocument { newDocument(contentType: .json) } else { NSDocumentController.shared.newDocument(nil) }
     }
 }
 

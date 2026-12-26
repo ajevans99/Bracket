@@ -7,19 +7,14 @@ import AppKit
 import UIKit
 #endif
 
-/// The colors of JSON, in the editor and the tree.
+/// The colors of JSON, everywhere it's shown. They come from the theme, and colors for problems
+/// don't.
 enum JSONPalette {
     #if os(visionOS)
     // Paler than the system colors, which are hard to read on glass.
-    static let string = PlatformColor(red: 1, green: 0.79, blue: 0.62, alpha: 1)
-    static let number = PlatformColor(red: 0.72, green: 0.85, blue: 1, alpha: 1)
-    static let literal = PlatformColor(red: 1, green: 0.68, blue: 0.84, alpha: 1)
     static let error = PlatformColor(red: 1, green: 0.55, blue: 0.5, alpha: 1)
     static let warning = PlatformColor(red: 1, green: 0.85, blue: 0.4, alpha: 1)
     #else
-    static let string = PlatformColor.systemRed
-    static let number = PlatformColor.systemBlue
-    static let literal = PlatformColor.systemPink
     static let error = PlatformColor.systemRed
     static let warning = PlatformColor.systemOrange
     #endif
@@ -34,24 +29,30 @@ enum JSONPalette {
     static let tertiary = UIColor.tertiaryLabel
     #endif
 
-    static func color(for kind: JSONTokenKind) -> PlatformColor {
+    static func part(for kind: JSONTokenKind) -> ColorTheme.Part? {
         switch kind {
-        case .key, .invalid: text
-        case .string: string
-        case .number: number
-        case .literal: literal
-        case .punctuation: secondary
+        case .key: .key
+        case .string: .string
+        case .escape: .escape
+        case .number: .number
+        case .boolean: .boolean
+        case .null: .null
+        case .punctuation: .punctuation
+        case .invalid: nil
         }
     }
 
-    static func color(for kind: JSONKind) -> Color {
+    static func part(for kind: JSONKind) -> ColorTheme.Part {
         switch kind {
-        case .string: Color(string)
-        case .number: Color(number)
-        case .boolean, .null: Color(literal)
-        case .object, .array: .secondary
+        case .string: .string
+        case .number: .number
+        case .boolean: .boolean
+        case .null: .null
+        case .object, .array: .punctuation
         }
     }
+
+    static func color(_ part: ColorTheme.Part) -> Color { Color(Appearance.shared.color(for: part)) }
 
     static func color(for severity: Issue.Severity) -> PlatformColor { severity == .error ? error : warning }
 
@@ -63,15 +64,48 @@ enum JSONPalette {
 
     /// The part of `json` in `range`, colored with what's around it taken into account.
     static func highlighted(_ json: String, showing range: NSRange, startsInString: Bool) -> AttributedString {
+        let appearance = Appearance.shared
         let whole = NSMutableAttributedString(string: json, attributes: [.foregroundColor: text])
         for token in JSONHighlighter.tokens(in: json, startsInString: startsInString) {
-            whole.addAttribute(.foregroundColor, value: color(for: token.kind), range: token.range)
+            guard let part = part(for: token.kind) else { continue }
+            whole.addAttribute(.foregroundColor, value: appearance.color(for: part), range: token.range)
+            let style = appearance.theme[part]
+            var intent: InlinePresentationIntent = []
+            if style.bold { intent.insert(.stronglyEmphasized) }
+            if style.italic { intent.insert(.emphasized) }
+            if !intent.isEmpty { whole.addAttribute(.inlinePresentationIntent, value: intent.rawValue, range: token.range) }
         }
         let result = whole.attributedSubstring(from: range)
         #if os(macOS)
         return (try? AttributedString(result, including: \.appKit)) ?? AttributedString(result.string)
         #else
         return (try? AttributedString(result, including: \.uiKit)) ?? AttributedString(result.string)
+        #endif
+    }
+}
+
+/// A text font's bold and italic versions.
+struct FontFamily {
+    let regular: PlatformFont
+    private let styled: [PlatformFont]
+
+    init(_ font: PlatformFont) {
+        regular = font
+        // Semibold, which is a little less than the bold an emphasis trait would give.
+        let bold = PlatformFont.monospacedSystemFont(ofSize: font.pointSize, weight: .semibold)
+        styled = [Self.italic(font), bold, Self.italic(bold)]
+    }
+
+    func font(bold: Bool, italic: Bool) -> PlatformFont {
+        guard bold || italic else { return regular }
+        return styled[(bold ? 2 : 0) + (italic ? 1 : 0) - 1]
+    }
+
+    private static func italic(_ font: PlatformFont) -> PlatformFont {
+        #if os(macOS)
+        NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.italic)), size: font.pointSize) ?? font
+        #else
+        font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.traitItalic)).map { UIFont(descriptor: $0, size: 0) } ?? font
         #endif
     }
 }

@@ -13,6 +13,9 @@ enum LaunchOptions {
     /// `-BracketOpenSample YES` opens the sample at launch.
     static var opensSample: Bool { defaults.bool(forKey: "BracketOpenSample") }
 
+    /// `-BracketSchema Name.json` attaches a schema that's beside the document.
+    static var schemaName: String? { defaults.string(forKey: "BracketSchema") }
+
     /// `-BracketShow palette|navigator|draft|settings|schema|compare` shows that with the sample.
     static var initialPane: String? { defaults.string(forKey: "BracketShow") }
 }

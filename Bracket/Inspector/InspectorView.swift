@@ -100,6 +100,7 @@ private struct ValueInspector: View {
                 LabeledContent("Type") { TypeMenu(session: session, tree: tree, node: node) }
                 ValueEditor(session: session, tree: tree, node: node).id(identity)
             }
+            MeaningSection(meaning: tree.recognized(node), notes: session.notes?[node] ?? [])
             ForEach(session.issues.filter { $0.node == node }) { issue in
                 IssueSection(session: session, issue: issue)
             }
@@ -295,6 +296,52 @@ private struct ValueEditor: View {
     }
 
     static func isNumber(_ text: String) -> Bool { (try? JSONTree.parse(text))?.kind(JSONTree.root) == .number }
+}
+
+/// What a value stands for, and what the schema says about having it.
+private struct MeaningSection: View {
+    var meaning: RecognizedValue?
+    var notes: ValueNotes
+
+    var body: some View {
+        if meaning != nil || !notes.isEmpty {
+            Section {
+                switch meaning {
+                case .color(let color, let opacity)?:
+                    LabeledContent("Color") {
+                        HStack(spacing: 6) {
+                            ColorSwatch(color: color, opacity: opacity)
+                            if opacity < 1 { Text(opacity, format: .percent.precision(.fractionLength(0))) }
+                        }
+                    }
+                case .date(let date, let hasTime)?:
+                    LabeledContent("Date") {
+                        Text(ReadableDate.text(date, hasTime: hasTime))
+                            .textSelection(.enabled)
+                    }
+                    if hasTime { LabeledContent("When") { Text(date, format: .relative(presentation: .named)) } }
+                case .link(let url)?:
+                    Button("Open Link") { Platform.open(url) }
+                        .linkButtonStyle()
+                        .help(url.absoluteString)
+                case nil: EmptyView()
+                }
+                if notes.contains(.isDeprecated) { note("The schema says not to use this key anymore.", "strikethrough") }
+                if notes.contains(.isUnknown) { note("The schema allows this key, and doesn’t list it.", "questionmark.circle") }
+                if notes.contains(.isDefault) { note("This is the default, so it could be left out.", "equal.circle") }
+                if notes.contains(.differsFromDefault) { note("This isn’t the default.", "notequal.circle") }
+            }
+        }
+    }
+
+    private func note(_ text: LocalizedStringKey, _ symbol: String) -> some View {
+        Label {
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.secondary)
+        }
+        .foregroundStyle(.secondary)
+    }
 }
 
 /// What's wrong with a value, and the rule it breaks.
