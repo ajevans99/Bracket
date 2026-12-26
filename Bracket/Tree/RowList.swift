@@ -104,23 +104,33 @@ struct RowList<Row: View>: NSViewRepresentable {
             if list.scrollRequests != shownScrollRequests {
                 shownScrollRequests = list.scrollRequests
                 if let selection = list.selection {
-                    // After the table has a size, the first time.
-                    Task { self.scroll(to: selection) }
+                    // The first time, the table has yet to get its size and its place under the bars.
+                    Task {
+                        for _ in 0..<20 {
+                            if self.scroll(to: selection) { break }
+                            try? await Task.sleep(for: .milliseconds(25))
+                        }
+                    }
                 }
             }
         }
 
-        private func scroll(to row: Int) {
-            guard let table, row < table.numberOfRows, let clip = table.enclosingScrollView?.contentView else { return }
+        /// Returns whether the row was already in view, or can't be.
+        private func scroll(to row: Int) -> Bool {
+            guard let table, row < table.numberOfRows, let clip = table.enclosingScrollView?.contentView else { return true }
+            guard table.window != nil, clip.bounds.height > 0 else { return false }
             let frame = table.rect(ofRow: row)
             guard !clip.documentVisibleRect.insetBy(dx: 0, dy: table.rowHeight).contains(NSPoint(x: clip.documentVisibleRect.midX, y: frame.midY)) else {
-                return
+                return true
             }
             // In the middle, with some of what's around it.
             let y = min(
                 max(frame.midY - clip.bounds.height / 2, -clip.contentInsets.top), max(table.frame.height - clip.bounds.height, -clip.contentInsets.top))
+            // At either end, that's as near as it gets.
+            guard abs(y - clip.bounds.minY) > 1 else { return true }
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
             table.enclosingScrollView?.reflectScrolledClipView(clip)
+            return false
         }
 
         private func reloadVisible() {

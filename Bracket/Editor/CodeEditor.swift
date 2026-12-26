@@ -179,6 +179,7 @@ final class EditorContainer: NSView {
     override func layout() {
         super.layout()
         linesChanged()
+        if window != nil, bounds.height > 0 { model.viewDidLayOut() }
     }
 }
 

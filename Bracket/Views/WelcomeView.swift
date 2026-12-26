@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import BracketCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -236,7 +237,8 @@ struct WelcomeView: View {
     static func openSample() {
         do {
             let order = try SampleDocument.make(in: .applicationSupportDirectory.appending(path: "Sample"))
-            SchemaMemory.remember(order.deletingLastPathComponent().appending(path: SampleDocument.schemaName), for: order)
+            let schema = order.deletingLastPathComponent().appending(path: SampleDocument.schemaName)
+            DocumentMemory.update(order) { $0.schema = .file(DocumentMemory.link(to: schema)) }
             DocumentOpener.open([order])
         } catch {
             NSApp.presentError(error)

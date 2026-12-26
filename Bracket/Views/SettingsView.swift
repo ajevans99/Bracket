@@ -59,6 +59,10 @@ struct SettingsView: View {
                 HighlightRulesView()
                     .frame(height: 480)
             }
+            Tab("Folders", systemImage: "folder") {
+                FolderSettings()
+                    .frame(height: 320)
+            }
         }
         .frame(width: 480)
     }
@@ -76,6 +80,7 @@ struct SettingsSheet: View {
                 Section {
                     NavigationLink("Colors") { page(AppearanceSettings(), "Colors") }
                     NavigationLink("Highlight Rules") { page(HighlightRulesView(session: session), "Highlight Rules") }
+                    NavigationLink("Folders") { page(FolderSettings(), "Folders") }
                 }
                 SettingsSections()
                 Section("About") {

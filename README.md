@@ -28,6 +28,8 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
   `items[2].price`.
 - **Copy Path** (⇧⌘C) copies where a value is, as `customer.email`. **Copy JSON Pointer** (⌥⌘C) copies
   the same place as `/customer/email`.
+- **Pick up where you left off.** A document opens the way you left it: as text or a tree, at the same
+  value, with the inspector if it was showing.
 - **Compare** a document with another file in File > Compare With…. Bracket lists the values that
   were added, removed, or changed, and ignores layout and the order of keys.
 - **Mistakes in the JSON** are marked where they are, with what's expected there. Bracket also warns
@@ -36,7 +38,14 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
 ## JSON Schema
 
 - **Attach a schema** in the sidebar or with JSON > Attach Schema…. Bracket remembers it for next
-  time, and checks the document again when the schema's file changes.
+  time, and checks the document again when the schema's file changes. You can rename or move either
+  file.
+- **Schemas attach themselves** when a document names a file in `$schema`, or when one with its name is
+  beside it, such as `Order.schema.json` for `Order.json`. Bracket asks before it reads a folder. You can
+  see the folders you've allowed in Settings > Folders. A schema you attach yourself is used instead, and
+  one you detach stays detached.
+- **If a schema goes missing**, Bracket says so and checks with a copy it saved. Select the schema in the
+  sidebar to locate the file or save the copy.
 - **Problems** are marked in the text and the tree, and listed in the sidebar. Click one to select
   the value. The inspector shows the rule it broke, and Show Rule in Schema opens the schema there.
 - **Read a schema as an outline** with its types, descriptions, and requirements. Open a schema by

@@ -88,7 +88,6 @@ public struct SchemaDocument: Sendable {
         func value(_ key: String) -> Node? { tree.child(JSONTree.root, key: key) }
         if let declared = value("$schema").flatMap(tree.string) { return declared.contains("json-schema.org/draft") }
         if let fileName = fileName?.lowercased(), fileName.hasSuffix(".schema.json") || fileName.hasSuffix(".jsonschema") { return true }
-        let types: Set = ["object", "array", "string", "number", "integer", "boolean", "null"]
         let hasType = value("type").flatMap(tree.string).map(types.contains) ?? false
         let hasStructure = ["properties", "$defs", "definitions"].contains { key in
             value(key).map { container in
@@ -97,6 +96,32 @@ public struct SchemaDocument: Sendable {
         }
         return hasType && (hasStructure || value("items").map { tree.kind($0) == .object } ?? false)
     }
+
+    /// Whether this is some other JSON, such as a package.json, that means nothing as a schema.
+    ///
+    /// JSON Schema ignores keys it doesn't define, so a schema without rules allows everything. That's
+    /// what `{}` is for, and what a schema with only a title does. But with keys of its own and nothing
+    /// that could be a rule, a file wasn't written as a schema.
+    var isOtherJSON: Bool {
+        guard tree.kind(JSONTree.root) == .object else { return false }
+        var hasOtherKeys = false
+        for member in tree.children(JSONTree.root) {
+            let key = tree.key(member) ?? ""
+            switch key {
+            // Other JSON has these too, with other values.
+            case "type":
+                let names = tree.kind(member) == .array ? Array(tree.children(member)) : [member]
+                if names.contains(where: { tree.string($0).map(Self.types.contains) ?? false }) { return false }
+            case "items": if [.object, .boolean].contains(tree.kind(member)) { return false }
+            case "id", "title", "description", "default", "examples", "format", "deprecated", "readOnly", "writeOnly", "dependencies": break
+            case _ where StandardKeywords.all.contains(key): return false
+            default: if !key.hasPrefix("x-") { hasOtherKeys = true }
+            }
+        }
+        return hasOtherKeys
+    }
+
+    private static let types: Set = ["object", "array", "string", "number", "integer", "boolean", "null"]
 
     public var title: String? { keyword("title", in: JSONTree.root).flatMap(tree.string) }
 

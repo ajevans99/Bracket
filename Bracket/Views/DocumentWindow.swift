@@ -53,6 +53,16 @@ struct SessionView: View {
     private var isCompact: Bool { horizontalSizeClass == .compact }
     #endif
 
+    /// How wide a window is when the inspector goes beside the document. In a narrower one on iPad, it
+    /// covers the document.
+    nonisolated private static let inspectorWidth: CGFloat = {
+        #if os(iOS)
+        1_000
+        #else
+        0
+        #endif
+    }()
+
     var body: some View {
         layout
             .overlay(alignment: .top) { palette }
@@ -62,6 +72,11 @@ struct SessionView: View {
             .onChange(of: undoManager, initial: true) { _, manager in session.undoManager = manager }
             .onDisappear { session.close() }
             .task { showInitialPane() }
+            .onGeometryChange(for: Bool.self) {
+                $0.size.width >= Self.inspectorWidth
+            } action: { hasRoom in
+                session.restoreInspector(fits: hasRoom && !isCompact)
+            }
     }
 
     @ViewBuilder private var layout: some View {
@@ -460,12 +475,13 @@ struct FileChooser: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fileImporter(isPresented: isChoosingFile, allowedContentTypes: [.json, .jsonSchema, .text, .data]) { result in
+            .fileImporter(isPresented: isChoosingFile, allowedContentTypes: contentTypes) { result in
                 guard case .success(let url) = result else { return }
                 fileChosen(url)
             }
             .fileDialogMessage(message)
-            .fileDialogConfirmationLabel(session.lastFileRequest == .comparison ? Text("Compare") : Text("Attach"))
+            .fileDialogConfirmationLabel(confirmation)
+            .fileDialogDefaultDirectory(folder)
             // One view presents only one of these.
             .background {
                 Color.clear
@@ -512,18 +528,39 @@ struct FileChooser: ViewModifier {
         }
     }
 
+    private var contentTypes: [UTType] {
+        if case .folder = session.lastFileRequest { [.folder] } else { [.json, .jsonSchema, .text, .data] }
+    }
+
+    private var confirmation: Text {
+        switch session.lastFileRequest {
+        case .schema: Text("Attach")
+        case .comparison: Text("Compare")
+        case .folder: Text("Allow")
+        }
+    }
+
+    /// Where the panel starts.
+    private var folder: URL? {
+        if case .folder(let file) = session.lastFileRequest { file.deletingLastPathComponent() } else { nil }
+    }
+
     private var message: Text {
         switch session.lastFileRequest {
         case .schema:
+            if let attached = session.attached, attached.unavailable != nil { return Text("Locate “\(attached.name)”, or choose another schema.") }
             if let named = session.namedSchema { return Text("Choose a schema for “\(session.fileName)”. It names “\(named)”.") }
             return Text("Choose a schema to validate “\(session.fileName)” with.")
         case .comparison: return Text("Choose a file to compare with “\(session.fileName)”.")
+        case .folder(let file):
+            return Text("Choose the folder “\(file.lastPathComponent)” is in. Bracket can then read the files there, to find schemas for your documents.")
         }
     }
 
     private func fileChosen(_ url: URL) {
         switch session.lastFileRequest {
         case .schema: session.attachSchema(at: url)
+        case .folder(let file): session.allowFolder(url, for: file)
         case .comparison:
             let model = ComparisonModel(before: session.fileContents().text, beforeName: session.fileName, after: .file(url))
             #if os(macOS)
@@ -567,7 +604,7 @@ private struct InspectorPanel: ViewModifier {
 }
 
 /// A short message over the bottom of the document. It goes away by itself.
-private struct NoticeOverlay: ViewModifier {
+struct NoticeOverlay: ViewModifier {
     var session: DocumentSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 

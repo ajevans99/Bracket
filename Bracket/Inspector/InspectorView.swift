@@ -552,7 +552,7 @@ private struct DocumentInspector: View {
                 Section("Schema") {
                     LabeledContent("Name", value: attached.name)
                     if let document = attached.document { LabeledContent("Dialect", value: document.dialect.name) }
-                    if let message = attached.message {
+                    if let message = attached.unavailable ?? attached.message {
                         Text(message)
                             .font(.callout)
                             .foregroundStyle(.secondary)

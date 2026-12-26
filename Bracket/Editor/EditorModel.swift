@@ -215,11 +215,14 @@ final class EditorModel {
         self.view = view
         view.load(storedText)
         storedText = ""
-        if let pendingShow {
-            self.pendingShow = nil
-            // Once the view has a size to scroll in.
-            Task { view.show(pendingShow.range, selects: pendingShow.selects, takesFocus: false) }
-        }
+    }
+
+    /// Shows what was asked for before the view was on screen, with a size to scroll in.
+    func viewDidLayOut() {
+        guard let (range, selects) = pendingShow else { return }
+        pendingShow = nil
+        // Not while it's being laid out.
+        Task { view?.show(range, selects: selects, takesFocus: false) }
     }
 
     func detach(_ view: some EditorTextView) {

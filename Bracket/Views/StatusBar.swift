@@ -136,6 +136,11 @@ private struct StatusLabel: View {
             return Status(title: problems, symbol: "exclamationmark.circle.fill", color: Color(JSONPalette.color(for: severity)))
         }
         if let dialect = session.uncheckedDialect { return Status(title: dialect, symbol: "exclamationmark.triangle") }
+        if session.tree != nil, session.attached?.unavailable != nil, !session.needsValidation {
+            return Status(
+                title: isInline ? String(localized: "Matches saved copy") : String(localized: "Matches a saved copy of the schema"),
+                symbol: "exclamationmark.triangle.fill", color: Color(JSONPalette.color(for: .warning)))
+        }
         if session.tree != nil { return Status(title: validity, symbol: "checkmark.circle") }
         return session.analysis.isBlank ? Status(title: String(localized: "Empty"), symbol: "curlybraces") : nil
     }

@@ -28,6 +28,18 @@ extension URL {
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
         #endif
     }
+
+    /// The file that ``stableFilePath`` gave this path for.
+    nonisolated init(stableFilePath path: String) {
+        self = URL(filePath: path.hasPrefix("~/") ? NSHomeDirectory() + path.dropFirst() : path, directoryHint: .notDirectory)
+    }
+
+    nonisolated var exists: Bool { FileManager.default.fileExists(atPath: path(percentEncoded: false)) }
+
+    nonisolated var isReadable: Bool { FileManager.default.isReadableFile(atPath: path(percentEncoded: false)) }
+
+    /// Whether it was thrown away and not yet deleted.
+    nonisolated var isInTrash: Bool { pathComponents.contains { $0 == ".Trash" || $0 == ".Trashes" } }
 }
 
 /// The system services Bracket uses that differ between AppKit and UIKit.
@@ -135,6 +147,9 @@ extension View {
     @ViewBuilder func linkButtonStyle() -> some View {
         #if os(macOS)
         buttonStyle(.link)
+        #elseif os(iOS)
+        // In a form, the whole row works.
+        buttonStyle(.automatic)
         #else
         buttonStyle(.borderless)
         #endif

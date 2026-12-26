@@ -41,15 +41,18 @@ public struct ValidationReport: Sendable {
 
 /// Validates documents with a schema, using swift-json-schema.
 public struct SchemaValidator: Sendable {
-    /// Why a schema can't be used to validate. Each is also a problem in the schema.
+    /// Why a schema can't be used to validate.
     public enum Failure: Error, Sendable, Hashable, LocalizedError {
         case unsupportedDialect(SchemaDialect)
         case invalid(problems: Int)
+        /// It's some other JSON.
+        case notSchema
 
         public var errorDescription: String? {
             switch self {
             case .unsupportedDialect(.unknown(let uri)): "This schema uses the dialect “\(uri)”. Bracket validates only with Draft 2020-12."
             case .unsupportedDialect(let dialect): "This schema uses \(dialect.name). Bracket validates only with Draft 2020-12."
+            case .notSchema: "This file isn’t a JSON Schema. It has no rules to validate with."
             case .invalid(let problems): problems == 1 ? "This schema has a problem to fix first." : "This schema has \(problems) problems to fix first."
             }
         }
@@ -67,6 +70,7 @@ public struct SchemaValidator: Sendable {
     /// - Throws: ``Failure`` or `CancellationError`.
     public init(document: SchemaDocument, checksFormats: Bool) async throws {
         guard document.dialect.isSupported else { throw Failure.unsupportedDialect(document.dialect) }
+        guard !document.isOtherJSON else { throw Failure.notSchema }
         let check = try await Self.check(document)
         // An external reference fails only where it's used, so the rest of the schema still works.
         let blocking = check.problems.count { $0.rule?.keyword != "$ref" || $0.node == document.loopingReference }

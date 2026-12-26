@@ -13,12 +13,11 @@ validating anyway would sometimes give wrong answers without a sign that they're
   titles, types, and descriptions read the same.
 - It never downloads anything. The Mac app has no network entitlement, so it can't. A reference to
   another document is shown as unresolved.
-- The schema attached to a document is remembered on the device, with a bookmark. It isn't written
-  into the document. When a document names a schema with `$schema`, Bracket offers to find it but
-  doesn't open it.
+- The schema attached to a document is remembered on the device. It isn't written into the document.
+  [0009](0009-documents-and-their-schemas.md) covers how schemas are found.
 
 ## Consequences
 
-- Schemas split across files can't be validated completely yet. Reading neighbors would need access to
-  their folder.
+- Schemas split across files can't be validated completely yet. Bracket can now read a folder someone
+  allows, so this could follow.
 - Supporting older drafts belongs in swift-json-schema.

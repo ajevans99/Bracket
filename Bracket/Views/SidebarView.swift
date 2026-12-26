@@ -61,10 +61,11 @@ struct SidebarView: View {
                 SchemaRow(session: session, schema: schema)
                     .tag(Item.schema)
                     .contextMenu {
-                        Button("Attach Another Schema…") { session.request(.schema) }
+                        Button(schema.unavailable == nil ? "Attach Another Schema…" : "Locate Schema…") { session.request(.schema) }
                         Button("Detach Schema") { session.detachSchema() }
                     }
             } else {
+                suggestion
                 Button {
                     session.request(.schema)
                 } label: {
@@ -78,6 +79,28 @@ struct SidebarView: View {
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: \.isFileURL) else { return }
             session.replacingDraft { session.attachSchema(at: url) }
+        }
+    }
+
+    /// The schema the document leads to, when it can't be used yet.
+    @ViewBuilder private var suggestion: some View {
+        switch session.suggestion {
+        case .allowFolder(let url)?:
+            Button {
+                session.request(.folder(of: url))
+            } label: {
+                Label("Use “\(url.lastPathComponent)”…", systemImage: "folder")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+            .help("Let Bracket read the folder this schema is in")
+        case .absent(let name)?:
+            Label("“\(name)” can’t be found.", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.secondary)
+                .help("The document names this schema in $schema.")
+        case nil: EmptyView()
         }
     }
 
@@ -139,20 +162,31 @@ private struct SchemaRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Label(schema.name, systemImage: "list.bullet.rectangle")
-                .lineLimit(1)
-                .truncationMode(.middle)
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(schema.name)
+                    if schema.unavailable != nil {
+                        Text(schema.document == nil ? "Can’t be found" : "Using a saved copy")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } icon: {
+                Image(systemName: "list.bullet.rectangle")
+            }
+            .lineLimit(1)
+            .truncationMode(.middle)
             Spacer(minLength: 4)
             status
         }
-        .help(schema.message ?? schema.name)
+        .help(schema.unavailable ?? schema.message ?? schema.name)
     }
 
     @ViewBuilder private var status: some View {
-        if schema.message != nil {
+        if schema.message != nil || schema.unavailable != nil {
             Image(systemName: "exclamationmark.triangle.fill")
                 .symbolRenderingMode(.multicolor)
-                .accessibilityLabel("Can’t validate")
+                .accessibilityLabel(schema.document == nil || schema.message != nil ? "Can’t validate" : "Missing")
         } else if session.isValidating || schema.document == nil {
             ProgressView().controlSize(.mini)
         }
@@ -214,6 +248,8 @@ struct NavigatorSheet: View {
                     }
                 }
         }
+        // It covers the document's.
+        .modifier(NoticeOverlay(session: session))
         .modifier(FileChooser(session: session))
         .presentationDetents([.medium, .large])
     }

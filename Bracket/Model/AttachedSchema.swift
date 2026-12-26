@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 ///
 /// It's edited in place. The document is validated again after each pause in typing, and the text is
 /// saved after a longer one. A file that changes elsewhere is read again. If it was also edited here,
-/// nothing is written until someone chooses which to keep.
+/// nothing is written until someone chooses which to keep. A file that's renamed is followed. One that
+/// goes missing leaves what was last read from it, to go on validating with.
 @Observable
 final class AttachedSchema: Identifiable {
     enum State {
@@ -17,9 +18,13 @@ final class AttachedSchema: Identifiable {
     }
 
     /// `nil` for a draft, and for a schema that comes with Bracket.
-    let url: URL?
+    private(set) var url: URL?
     let isBuiltIn: Bool
-    let name: String
+    private(set) var name: String
+    /// How the document finds the file again. `nil` for one that isn't remembered.
+    private(set) var link: DocumentRecord.SchemaLink?
+    /// Says that the file is gone, or can't be read. Until it's back, what was last read is used.
+    private(set) var unavailable: String?
     private(set) var state = State.loading
     private(set) var validator: SchemaValidator?
     /// Why it can't validate, though it can be read.
@@ -43,8 +48,16 @@ final class AttachedSchema: Identifiable {
 
     /// Called when there's a new validator, or no longer one.
     @ObservationIgnored var onChange: (() -> Void)?
-    /// The document a draft is kept with.
-    @ObservationIgnored var documentURL: URL? { didSet { if isDraft, documentURL != oldValue { keepDraft() } } }
+    /// Called when the file goes missing.
+    @ObservationIgnored var onLoss: (() -> Void)?
+    /// The document that remembers it.
+    @ObservationIgnored var documentURL: URL? {
+        didSet {
+            guard documentURL != oldValue else { return }
+            if isDraft { keepDraft() } else { remember() }
+            keepCopy()
+        }
+    }
 
     @ObservationIgnored private var draft: SourceText?
     @ObservationIgnored private var sync: FileSync?
@@ -58,14 +71,31 @@ final class AttachedSchema: Identifiable {
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var watcher: FileWatcher?
     @ObservationIgnored private var observer: (any NSObjectProtocol)?
-    @ObservationIgnored private var hasAccess = false
+    /// The file that access was asked for, to give it back.
+    @ObservationIgnored private var accessed: URL?
 
-    init(url: URL) {
+    /// - Parameters:
+    ///   - isRemembered: Whether the document uses it again the next time it's opened.
+    ///   - isAutomatic: Whether the document led to it, by its own name or with `named` in `$schema`.
+    convenience init(url: URL, isRemembered: Bool = true, isAutomatic: Bool = false, named: String? = nil) {
+        self.init(file: url)
+        if isRemembered { link = DocumentMemory.link(to: url, isAutomatic: isAutomatic, named: named) }
+    }
+
+    /// The schema a document used before, wherever it is now.
+    convenience init(link: DocumentRecord.SchemaLink) {
+        let found = DocumentMemory.locate(link)
+        self.init(file: found ?? URL(stableFilePath: link.path))
+        self.link = link
+        if found != nil { refreshLink() }
+    }
+
+    private init(file url: URL) {
         self.url = url
         isBuiltIn = false
         name = url.lastPathComponent
-        hasAccess = url.startAccessingSecurityScopedResource()
-        watcher = FileWatcher(url: url) { [weak self] in self?.load() }
+        if url.startAccessingSecurityScopedResource() { accessed = url }
+        watch()
         #if os(macOS)
         let leaving = NSApplication.didResignActiveNotification
         #else
@@ -95,6 +125,10 @@ final class AttachedSchema: Identifiable {
     }
 
     var isDraft: Bool { url == nil && !isBuiltIn }
+    /// Whether there are edits that aren't saved.
+    var hasUnsavedEdits: Bool { revision != savedRevision }
+    /// Whether replacing it loses someone's work.
+    var holdsWork: Bool { isDraft ? isEdited : unavailable != nil && hasUnsavedEdits }
 
     var document: SchemaDocument? {
         if case .ready(let document) = state { document } else { nil }
@@ -122,21 +156,113 @@ final class AttachedSchema: Identifiable {
         guard let url else { return }
         reading?.cancel()
         reading = Task {
-            let result = await Self.read(url)
+            var result = await Self.read(url)
+            if case .failure(let error) = result, error.isAccess, !Task.isCancelled {
+                // Some apps save by deleting a file and writing it again.
+                if sync != nil, unavailable == nil { guard (try? await Task.sleep(for: .seconds(1))) != nil else { return } }
+                if let link, let found = DocumentMemory.locate(link), found.stableFilePath != url.stableFilePath { follow(to: found) }
+                result = await Self.read(self.url ?? url)
+            }
             guard !Task.isCancelled else { return }
             switch result {
+            case .failure(let error) where error.isAccess: await lose()
             case .failure(let error):
-                // Edits outlive a file that goes missing.
-                guard revision == savedRevision else { return }
+                guard !hasUnsavedEdits else { return }
                 analysis?.cancel()
                 state = .failed(error.message)
-                (validator, failure, syntaxError, sync, editor) = (nil, nil, nil, nil, nil)
+                (validator, failure, syntaxError, sync, editor, unavailable) = (nil, nil, nil, nil, nil, nil)
                 onChange?()
             case .success(let contents):
                 encoding = contents.encoding
                 isReadOnly = !contents.isWritable
+                unavailable = nil
+                // The file may have been replaced, and then the old bookmark can't follow it.
+                refreshLink()
                 read(contents.text)
+                if hasUnsavedEdits { saveSoon() }
             }
+        }
+    }
+
+    // MARK: Following the file
+
+    private func watch() {
+        guard let url else { return }
+        watcher?.stop()
+        watcher = FileWatcher(url: url) { [weak self] change in
+            switch change {
+            case .contents: self?.load()
+            case .moved(let new): self?.moved(to: new)
+            }
+        }
+    }
+
+    /// Checks whether the file went missing or came back, in case nothing said so.
+    func look() {
+        guard let url else { return }
+        if unavailable != nil || !url.exists { load() }
+    }
+
+    private func moved(to new: URL) {
+        guard new.isInTrash else {
+            follow(to: new, isWatched: true)
+            load()
+            return
+        }
+        Task { await lose() }
+    }
+
+    private func follow(to new: URL, isWatched: Bool = false) {
+        url = new
+        name = new.lastPathComponent
+        if new.startAccessingSecurityScopedResource() {
+            accessed?.stopAccessingSecurityScopedResource()
+            accessed = new
+        }
+        if !isWatched { watch() }
+        refreshLink()
+        remember()
+    }
+
+    private func refreshLink() {
+        guard let url, link != nil else { return }
+        link?.path = url.stableFilePath
+        if let bookmark = DocumentMemory.bookmark(for: url) { link?.bookmark = bookmark }
+    }
+
+    private func remember() {
+        guard let link, let documentURL else { return }
+        DocumentMemory.update(documentURL) { $0.schema = .file(link) }
+    }
+
+    /// Goes on with what was last read from the file, or with the copy that was kept of it.
+    private func lose() async {
+        let isNew = unavailable == nil
+        let isGone = url?.exists != true
+        let message = isGone ? String(localized: "“\(name)” can’t be found.") : String(localized: "Bracket doesn’t have permission to read “\(name)”.")
+        // Before anything else, so the copy isn't taken for the file.
+        unavailable = message
+        // Without a date, the copy that's there is of another schema.
+        if sync == nil, link?.copied != nil, let documentURL, let copy = await DocumentMemory.copy(for: documentURL) {
+            guard unavailable != nil else { return }
+            start(with: copy)
+        }
+        // Edits that were already made can go on, and be saved somewhere else.
+        if !hasUnsavedEdits { isReadOnly = true }
+        if sync == nil {
+            state = .failed(message)
+            onChange?()
+        }
+        if isNew { onLoss?() }
+    }
+
+    /// Keeps a copy of the schema as it is in the file.
+    private func keepCopy() {
+        guard link != nil, unavailable == nil, syntaxError == nil, !hasUnsavedEdits, document != nil, let documentURL, let text = sync?.saved else { return }
+        Task {
+            guard await DocumentMemory.keepCopy(text, for: documentURL), documentURL == self.documentURL else { return }
+            link?.copied = .now
+            remember()
         }
     }
 
@@ -222,6 +348,7 @@ final class AttachedSchema: Identifiable {
                 editor?.setMarks(problems.map { EditorMark(range: text.utf16Range(of: $0.range), severity: .error, message: $0.message) })
                 (validator, self.failure, syntaxError) = (prepared, failure, nil)
                 state = .ready(document)
+                keepCopy()
                 if let outline { outline.update(document) } else { outline = SchemaOutlineModel(document) }
                 onChange?()
             }
@@ -282,7 +409,7 @@ final class AttachedSchema: Identifiable {
     }
 
     private func write() async {
-        guard revision != savedRevision, conflict == nil, !isReadOnly, let editor, let sync else {
+        guard revision != savedRevision, conflict == nil, unavailable == nil, !isReadOnly, let editor, let sync else {
             if revision == savedRevision { Self.unsaved[ObjectIdentifier(self)] = nil }
             return
         }
@@ -298,6 +425,7 @@ final class AttachedSchema: Identifiable {
             self.sync?.didSave(text)
             savedRevision = revision
             saveError = nil
+            keepCopy()
             if revision == self.revision { Self.unsaved[ObjectIdentifier(self)] = nil }
         case .success(let changed?): read(changed)
         case .failure(let error): saveError = error.message
@@ -308,14 +436,14 @@ final class AttachedSchema: Identifiable {
     private func finish() async {
         await save()
         guard !isDraft, revision != savedRevision, let documentURL, let text else { return }
-        SchemaMemory.remember(draft: text, isEdited: true, for: documentURL)
+        DocumentMemory.keepDraft(text, isEdited: true, for: documentURL)
     }
 
     /// Keeps a draft on the device with its document, to be there when the document is next opened.
     private func keepDraft() {
         guard isDraft, let documentURL, let text = draft?.string ?? text else { return }
         editor?.didSave()
-        SchemaMemory.remember(draft: text, isEdited: isEdited, for: documentURL)
+        DocumentMemory.keepDraft(text, isEdited: isEdited, for: documentURL)
         savedRevision = revision
         Self.unsaved[ObjectIdentifier(self)] = nil
     }
@@ -354,7 +482,7 @@ final class AttachedSchema: Identifiable {
         analysis?.cancel()
         reading?.cancel()
         pause?.cancel()
-        onChange = nil
+        (onChange, onLoss) = (nil, nil)
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         if isDetaching { documentURL = nil }
@@ -363,14 +491,18 @@ final class AttachedSchema: Identifiable {
             Self.unsaved[ObjectIdentifier(self)] = nil
             watcher?.stop()
             watcher = nil
-            if hasAccess { url?.stopAccessingSecurityScopedResource() }
-            hasAccess = false
+            accessed?.stopAccessingSecurityScopedResource()
+            accessed = nil
         }
     }
 
     // MARK: Off the main actor
 
-    nonisolated private struct FileError: Error { var message: String }
+    nonisolated private struct FileError: Error {
+        var message: String
+        /// Whether the file is missing or can't be read, rather than read and not understood.
+        var isAccess = false
+    }
 
     nonisolated private struct Contents: Sendable {
         var text: SourceText
@@ -387,7 +519,7 @@ final class AttachedSchema: Identifiable {
             let isWritable = FileManager.default.isWritableFile(atPath: url.path(percentEncoded: false))
             return .success(Contents(text: decoded.text, encoding: decoded.encoding, isWritable: isWritable))
         } catch {
-            return .failure(FileError(message: error.localizedDescription))
+            return .failure(FileError(message: error.localizedDescription, isAccess: true))
         }
     }
 
@@ -445,110 +577,5 @@ nonisolated struct SchemaFile: Transferable {
 
     static var transferRepresentation: some TransferRepresentation {
         DataRepresentation(exportedContentType: .json) { Data($0.text.utf8) }
-    }
-}
-
-/// Says when another app, or another window, changes a file.
-nonisolated final class FileWatcher: NSObject, NSFilePresenter, Sendable {
-    let presentedItemURL: URL?
-    let presentedItemOperationQueue = OperationQueue.main
-    private let onChange: @MainActor @Sendable () -> Void
-
-    init(url: URL, onChange: @escaping @MainActor @Sendable () -> Void) {
-        presentedItemURL = url
-        self.onChange = onChange
-        super.init()
-        NSFileCoordinator.addFilePresenter(self)
-    }
-
-    func presentedItemDidChange() {
-        let onChange = onChange
-        Task { @MainActor in onChange() }
-    }
-
-    func stop() { NSFileCoordinator.removeFilePresenter(self) }
-}
-
-/// Remembers which schema each document uses, and keeps drafts that aren't in files of their own.
-enum SchemaMemory {
-    private static let key = "AttachedSchemas"
-    private static let limit = 300
-
-    enum Schema {
-        case file(URL)
-        case draft(String, isEdited: Bool)
-    }
-
-    private struct Entry: Codable {
-        /// For a schema in a file.
-        var bookmark: Data?
-        /// The name of a draft's file in ``drafts``.
-        var draft: String?
-        var isEdited: Bool?
-        var used: Date
-    }
-
-    private static let drafts = URL.applicationSupportDirectory.appending(path: "Schema Drafts", directoryHint: .isDirectory)
-
-    static func schema(for document: URL) -> Schema? {
-        guard let entry = entries[document.stableFilePath] else { return nil }
-        if let draft = entry.draft {
-            let text = try? String(contentsOf: drafts.appending(path: draft), encoding: .utf8)
-            return text.map { .draft($0, isEdited: entry.isEdited ?? true) }
-        }
-        guard let bookmark = entry.bookmark else { return nil }
-        var isStale = false
-        #if os(macOS)
-        let url = try? URL(resolvingBookmarkData: bookmark, options: .withSecurityScope, bookmarkDataIsStale: &isStale)
-        #else
-        let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
-        #endif
-        if isStale, let url, url.startAccessingSecurityScopedResource() {
-            remember(url, for: document)
-            url.stopAccessingSecurityScopedResource()
-        }
-        return url.map(Schema.file)
-    }
-
-    /// Remembers a schema in a file, or with `nil` that there isn't one.
-    static func remember(_ schema: URL?, for document: URL) {
-        var entry: Entry?
-        if let schema {
-            #if os(macOS)
-            let bookmark = try? schema.bookmarkData(options: .withSecurityScope)
-            #else
-            let bookmark = try? schema.bookmarkData()
-            #endif
-            guard let bookmark else { return }
-            entry = Entry(bookmark: bookmark, used: .now)
-        }
-        store(entry, for: document)
-    }
-
-    static func remember(draft text: String, isEdited: Bool, for document: URL) {
-        let name = entries[document.stableFilePath]?.draft ?? "\(UUID().uuidString).json"
-        do {
-            try FileManager.default.createDirectory(at: drafts, withIntermediateDirectories: true)
-            try Data(text.utf8).write(to: drafts.appending(path: name), options: .atomic)
-        } catch {
-            return
-        }
-        store(Entry(draft: name, isEdited: isEdited, used: .now), for: document)
-    }
-
-    private static func store(_ entry: Entry?, for document: URL) {
-        var entries = entries
-        let path = document.stableFilePath
-        if let old = entries[path]?.draft, old != entry?.draft { try? FileManager.default.removeItem(at: drafts.appending(path: old)) }
-        entries[path] = entry
-        // Files can be attached again, and drafts can't, so drafts stay.
-        if entries.count > limit, let oldest = entries.filter({ $0.value.draft == nil }).min(by: { $0.value.used < $1.value.used })?.key {
-            entries[oldest] = nil
-        }
-        UserDefaults.standard.set(try? PropertyListEncoder().encode(entries), forKey: key)
-    }
-
-    private static var entries: [String: Entry] {
-        UserDefaults.standard.data(forKey: key).flatMap { try? PropertyListDecoder().decode([String: Entry].self, from: $0) } ?? [:]
     }
 }

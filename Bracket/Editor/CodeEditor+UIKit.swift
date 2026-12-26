@@ -228,22 +228,31 @@ final class EditorUITextView: UITextView, EditorTextView {
         if takesFocus, window != nil, GCKeyboard.coalesced != nil { becomeFirstResponder() }
         Task {
             // Text that hasn't been laid out has an estimated height. Once it's on screen its place
-            // is known.
-            scrollToSelection()
+            // is known. Until then, UIKit can also put back where the text was.
+            for _ in 0..<20 {
+                guard !isTracking, scrollToSelection() else { break }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
             flash(range)
         }
     }
 
-    /// Brings the selection's start into the part of the text that no bar or keyboard covers.
-    private func scrollToSelection() {
+    /// Brings the selection's start into the part of the text that no bar or keyboard covers. Returns
+    /// whether it wasn't there already.
+    @discardableResult
+    private func scrollToSelection() -> Bool {
         layoutManager.ensureLayout(forCharacterRange: NSRange(location: selectedRange.location, length: 0))
-        guard let start = position(from: beginningOfDocument, offset: selectedRange.location) else { return }
+        guard let start = position(from: beginningOfDocument, offset: selectedRange.location) else { return false }
         let caret = caretRect(for: start)
         let visible = bounds.inset(by: adjustedContentInset)
-        guard caret.minY.isFinite, visible.height > 0, caret.minY < visible.minY + 8 || caret.maxY > visible.maxY - 8 else { return }
+        guard caret.minY.isFinite, visible.height > 0, caret.minY < visible.minY + 8 || caret.maxY > visible.maxY - 8 else { return false }
         let top = -adjustedContentInset.top
         let bottom = max(contentSize.height + adjustedContentInset.bottom - bounds.height, top)
-        contentOffset.y = min(max(caret.midY - adjustedContentInset.top - visible.height * 0.4, top), bottom)
+        let offset = min(max(caret.midY - adjustedContentInset.top - visible.height * 0.4, top), bottom)
+        // At either end, that's as near as it gets.
+        guard abs(offset - contentOffset.y) > 1 else { return false }
+        contentOffset.y = offset
+        return true
     }
 
     /// Points out a value, because a text view that isn't focused doesn't show its selection.
@@ -316,6 +325,7 @@ final class EditorUITextView: UITextView, EditorTextView {
         linesChanged()
         styleVisibleText()
         super.layoutSubviews()
+        if window != nil, bounds.height > 0 { model?.viewDidLayOut() }
         if gutter.superview == nil { addSubview(gutter) }
         guard showsLineNumbers else { return }
         // Pinned to the leading edge of what's on screen.

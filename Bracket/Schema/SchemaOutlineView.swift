@@ -43,7 +43,7 @@ struct AttachedSchemaView: View {
                 Label("Couldn’t Read the Schema", systemImage: "exclamationmark.triangle")
             } actions: {
                 if schema.editor != nil { Button("Show Text") { session.schemaMode = .text } }
-                Button("Attach Another Schema…") { session.request(.schema) }
+                if schema.unavailable == nil { Button("Attach Another Schema…") { session.request(.schema) } }
             }
         case .ready(let document):
             if session.schemaMode == .text {
@@ -62,7 +62,12 @@ private struct SchemaBanner: View {
     var isCompact: Bool
 
     var body: some View {
-        if schema.conflict != nil {
+        if let unavailable = schema.unavailable {
+            banner(unavailableText(unavailable), isWarning: true, isWide: true) {
+                Button("Locate…") { session.request(.schema) }
+                if schema.text != nil { Button("Save Copy…") { session.savesDraft = true } }
+            }
+        } else if schema.conflict != nil {
             banner("This schema was also changed in another app or window. Your changes aren’t saved.", isWarning: true, isWide: true) {
                 Button("Keep Mine") { schema.keepMine() }
                 Button("Use Theirs") { schema.useFile() }
@@ -86,6 +91,13 @@ private struct SchemaBanner: View {
                 Button("Save…") { session.savesDraft = true }
             }
         }
+    }
+
+    private func unavailableText(_ message: String) -> LocalizedStringKey {
+        if schema.hasUnsavedEdits { return "\(message) Your changes aren’t saved." }
+        guard schema.document != nil else { return "\(message)" }
+        guard let copied = schema.link?.copied else { return "\(message) Bracket is using a saved copy." }
+        return "\(message) Bracket is using a copy from \(copied.formatted(date: .abbreviated, time: .omitted))."
     }
 
     /// - Parameter isWide: Whether the message needs the actions below it on iPhone.

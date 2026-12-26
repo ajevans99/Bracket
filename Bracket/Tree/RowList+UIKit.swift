@@ -87,18 +87,26 @@ struct RowList<Row: View>: UIViewRepresentable {
             if list.scrollRequests != shownScrollRequests {
                 shownScrollRequests = list.scrollRequests
                 if let selection = list.selection {
-                    // After the table has a size, the first time.
-                    Task { self.scroll(to: selection) }
+                    // The first time, the table has yet to get its size and its place under the bars.
+                    Task {
+                        for _ in 0..<20 {
+                            if self.scroll(to: selection) { break }
+                            try? await Task.sleep(for: .milliseconds(25))
+                        }
+                    }
                 }
             }
         }
 
-        private func scroll(to row: Int) {
-            guard let table, row < table.numberOfRows(inSection: 0) else { return }
+        /// Returns whether the row was already in view, or can't be.
+        private func scroll(to row: Int) -> Bool {
+            guard let table, row < table.numberOfRows(inSection: 0), !table.isTracking else { return true }
+            guard table.window != nil, table.bounds.height > 0 else { return false }
             let path = IndexPath(row: row, section: 0)
             let visible = table.bounds.inset(by: table.adjustedContentInset)
-            guard !visible.contains(table.rectForRow(at: path)) else { return }
+            guard !visible.contains(table.rectForRow(at: path)) else { return true }
             table.scrollToRow(at: path, at: .middle, animated: false)
+            return false
         }
 
         private func configure(_ cell: UITableViewCell, _ row: Int) {

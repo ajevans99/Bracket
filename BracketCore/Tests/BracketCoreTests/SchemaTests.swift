@@ -121,6 +121,29 @@ struct SchemaCheckTests {
         await #expect(throws: SchemaValidator.Failure.invalid(problems: 1)) { try await SchemaValidator(document: document, checksFormats: true) }
     }
 
+    @Test(
+        "Other JSON isn’t a schema that everything matches",
+        arguments: [
+            #"{"name": "left-pad", "type": "module", "description": "Pads", "dependencies": {}}"#,
+            #"{"openapi": "3.1.0", "info": {"title": "Orders"}, "paths": {}, "components": {"schemas": {"Order": {"type": "object"}}}}"#,
+            #"{"id": "A-1", "items": [{"sku": "LAMP"}], "total": 5}"#,
+        ])
+    func refusesOtherJSON(_ text: String) async throws {
+        let document = try schema(text)
+        await #expect(throws: SchemaValidator.Failure.notSchema) { try await SchemaValidator(document: document, checksFormats: true) }
+    }
+
+    @Test(
+        "Schemas without rules allow anything",
+        arguments: [
+            "{}", "true", #"{"title": "Anything"}"#, #"{"x-owner": "me"}"#, #"{"$id": "https://example.com/a", "owner": "me"}"#,
+            #"{"owner": "me", "oneOf": [{}]}"#, ##"{"owner": "me", "$ref": "#/$defs/a", "$defs": {"a": true}}"##,
+            #"{"owner": "me", "type": ["string", "null"]}"#,
+        ])
+    func acceptsSchemasThatSayLittle(_ text: String) async throws {
+        #expect(try await validate("null", with: text).isEmpty)
+    }
+
     @Test func allowsSchemasThatReferToThemselves() async throws {
         let tree = ##"{"type": "object", "properties": {"next": {"$ref": "#"}}, "$defs": {"x": {"$ref": "#"}}}"##
         #expect(try schema(tree).loopingReference == nil)

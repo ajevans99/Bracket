@@ -30,6 +30,7 @@ These launch arguments open Bracket in a particular state:
 | `-BracketMode text`, `tree`, or `outline` | Opens documents that way |
 | `-BracketInspector YES` | Shows the inspector |
 | `-BracketShow palette`, `navigator`, `draft`, `settings`, `schema`, `compare`, or `problem` | Shows that when a document opens |
+| `-BracketAsksForFolders YES` | Treats Bracket's own files as if they needed permission, to try that in the simulator |
 
 In the simulator, creating a document sometimes ends with "Unable to Import Document
 (DocumentManager error 1)". The document is saved, and opens from Recents. In the log, the system's

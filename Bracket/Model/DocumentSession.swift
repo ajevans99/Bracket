@@ -1,6 +1,7 @@
 import BracketCore
 import Foundation
 import Observation
+import SwiftUI
 
 /// One document window: its text, what's known about it, and what's shown.
 ///
@@ -23,9 +24,18 @@ final class DocumentSession {
         case size, longLine
     }
 
-    enum FileRequest: Identifiable {
+    enum FileRequest: Identifiable, Hashable {
         case schema, comparison
+        /// The folder a file is in, to be able to read what else is there.
+        case folder(of: URL)
         var id: Self { self }
+    }
+
+    /// What to say about a schema that was looked for and can't be used.
+    enum SchemaSuggestion: Equatable {
+        /// It can be used if Bracket can read the folder it's in.
+        case allowFolder(of: URL)
+        case absent(String)
     }
 
     struct Notice: Identifiable, Equatable {
@@ -33,7 +43,7 @@ final class DocumentSession {
         var message: String
     }
 
-    private enum Slot { case analysis, search, places, format, notes }
+    private enum Slot { case analysis, search, places, format, notes, schema, memory }
 
     // MARK: The document
 
@@ -57,7 +67,9 @@ final class DocumentSession {
     var subject = Subject.document { didSet { if subject != oldValue { leaveSchemaText() } } }
     /// How the attached schema shows: as an outline, or as text to edit.
     var schemaMode = Mode.outline { didSet { if schemaMode != oldValue { schemaModeChanged() } } }
-    var showsInspector = false
+    var showsInspector = false { didSet { if showsInspector != oldValue { rememberSoon() } } }
+    /// Whether the inspector is part of the window, rather than over the document for a moment.
+    @ObservationIgnored private var keepsInspector = false
     private(set) var showsPalette = false
     /// On iPhone, the sidebar is a sheet.
     var showsNavigator = false
@@ -76,7 +88,7 @@ final class DocumentSession {
     private(set) var rows: TreeRows?
     private(set) var rowChange: RowChange?
     /// The value the inspector describes.
-    private(set) var selection: JSONTree.Node?
+    private(set) var selection: JSONTree.Node? { didSet { if selection != oldValue { rememberSoon() } } }
     /// Bumped to scroll the tree to the selection.
     private(set) var scrollRequests = 0
     /// Set when the user says the document is, or isn't, a schema.
@@ -91,6 +103,11 @@ final class DocumentSession {
     // MARK: Problems
 
     private(set) var attached: AttachedSchema?
+    private(set) var suggestion: SchemaSuggestion?
+    /// Whether someone detached the schema, so none is looked for.
+    @ObservationIgnored private var isDetached = false
+    /// What the last search for a schema went by, to search again only when that changes.
+    @ObservationIgnored private var searched: (document: URL, name: String?)?
     private(set) var issues: [Issue] = []
     /// How many there are, including those not listed.
     private(set) var issueCount = 0
@@ -118,8 +135,11 @@ final class DocumentSession {
 
     private(set) var places: [DocumentPlace] = []
     @ObservationIgnored private var slots = TaskSlots<Slot>()
-    @ObservationIgnored private var formatsObserver: (any NSObjectProtocol)?
-    @ObservationIgnored private var appearanceObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
+    /// What the window showed when the document was last open, until it's shown again.
+    @ObservationIgnored private var restoredView: DocumentRecord.View?
+    /// Whether the file may have been replaced since its bookmark was made.
+    @ObservationIgnored private var needsBookmark = true
 
     init(contents: FileContents, fileURL: URL?) {
         encoding = contents.encoding
@@ -132,20 +152,37 @@ final class DocumentSession {
         mode = LaunchOptions.mode ?? (readerReason == nil ? .text : .tree)
         editor.onChange = { [weak self] in self?.textChanged() }
         editor.onSelectionChange = { [weak self] in self?.caretMoved() }
+        // Attached first, so that nothing is looked for if there's one.
         if contents.analysis != nil {
+            attachRememberedSchema()
             show(analysis)
+            restoreView()
         } else {
+            // A new document isn't the one that was here before.
+            if let fileURL { DocumentMemory.forget(fileURL) }
+            attachRememberedSchema()
             analyze(delay: .zero)
         }
-        attachRememberedSchema()
         showsInspector = LaunchOptions.showsInspector
-        formatsObserver = NotificationCenter.default.addObserver(forName: .checksFormatsChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.attached?.revalidate() }
-        }
-        appearanceObserver = NotificationCenter.default.addObserver(forName: .appearanceChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateNotes() }
-        }
+        observe(.checksFormatsChanged) { $0.attached?.revalidate() }
+        observe(.appearanceChanged) { $0.updateNotes() }
+        observe(.foldersChanged) { $0.lookForSchema() }
+        #if os(macOS)
+        observe(NSApplication.didBecomeActiveNotification) { $0.lookForSchema() }
+        observe(NSApplication.didResignActiveNotification) { $0.remember() }
+        observe(NSApplication.willTerminateNotification) { $0.remember() }
+        #else
+        observe(UIApplication.willEnterForegroundNotification) { $0.lookForSchema() }
+        observe(UIApplication.didEnterBackgroundNotification) { $0.remember() }
+        #endif
         updateMatcher()
+    }
+
+    private func observe(_ name: Notification.Name, _ action: @escaping @MainActor (DocumentSession) -> Void) {
+        observers.append(
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { action(self) } }
+            })
     }
 
     var tree: JSONTree? { analysis.tree }
@@ -181,6 +218,8 @@ final class DocumentSession {
 
     func fileContents() -> FileContents {
         editor.didSave()
+        // Once it's written, because saving can replace the file, and then an old bookmark loses it.
+        rememberSoon(refreshes: true)
         return FileContents(text: currentText, encoding: encoding)
     }
 
@@ -202,12 +241,11 @@ final class DocumentSession {
     }
 
     func close() {
+        remember()
         slots.cancelAll()
         attached?.close(isDetaching: false)
-        if let formatsObserver { NotificationCenter.default.removeObserver(formatsObserver) }
-        formatsObserver = nil
-        if let appearanceObserver { NotificationCenter.default.removeObserver(appearanceObserver) }
-        appearanceObserver = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
     }
 
     private static func readerReason(_ analysis: DocumentAnalysis) -> ReaderReason? {
@@ -220,16 +258,70 @@ final class DocumentSession {
     }
 
     private func fileURLChanged(from old: URL?) {
-        guard let fileURL else { return }
+        guard let fileURL, fileURL.stableFilePath != old?.stableFilePath else { return }
+        // Renamed or moved, rather than saved as another.
+        if let old, !old.exists { DocumentMemory.move(old, to: fileURL) }
         if let attached {
-            // Keeps a draft with the document too.
             attached.documentURL = fileURL
-            if let schema = attached.url { SchemaMemory.remember(schema, for: fileURL) }
+        } else if isDetached {
+            DocumentMemory.update(fileURL) { $0.schema = .detached }
         } else {
             attachRememberedSchema()
         }
+        if old == nil, revision == 0 { restoreView() } else { rememberSoon(refreshes: true) }
+        lookForSchema()
         // A name such as order.schema.json can say it's a schema.
         if treatsAsSchema == nil, isCurrent { analyze(delay: .zero) }
+    }
+
+    // MARK: Opening the way it was left
+
+    /// Shows what the window showed when the document was last open.
+    private func restoreView() {
+        guard let fileURL, let view = DocumentMemory.record(for: fileURL)?.view else { return }
+        restoredView = view
+        if LaunchOptions.mode == nil, let mode = Mode(rawValue: view.mode), mode != .outline || outline != nil { self.mode = mode }
+        guard let tree else { return }
+        // The nearest that's still there.
+        var tokens = view.selection
+        while !tokens.isEmpty, tree.node(atTokens: tokens) == nil { tokens.removeLast() }
+        guard !tokens.isEmpty, let node = tree.node(atTokens: tokens) else { return }
+        selection = node
+        switch mode {
+        case .text:
+            guard !isReadOnlyText else { break }
+            editor.show(NSRange(location: analysis.source.utf16Offset(ofByte: tree.range(node).lowerBound), length: 0))
+        case .tree: reveal(node)
+        case .outline: outline?.reveal(node)
+        }
+    }
+
+    /// Shows the inspector again beside the document. Where it would cover the document, it stays away.
+    func restoreInspector(fits: Bool) {
+        keepsInspector = fits
+        guard fits, let view = restoredView else { return }
+        restoredView = nil
+        if view.showsInspector { showsInspector = true }
+    }
+
+    private func rememberSoon(refreshes: Bool = false) {
+        if refreshes { needsBookmark = true }
+        guard fileURL != nil, !observers.isEmpty else { return }
+        slots[.memory] = Task {
+            guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+            remember()
+        }
+    }
+
+    /// Records what the window shows, for the next time the document is opened.
+    private func remember() {
+        guard let fileURL, fileURL.exists, !fileURL.isInTrash else { return }
+        let tokens = selection.flatMap { node in tree.flatMap { node < $0.count ? $0.path(node).components.map(\.token) : nil } } ?? []
+        DocumentMemory.update(fileURL, refreshes: needsBookmark) { record in
+            let showsInspector = keepsInspector ? showsInspector : record.view?.showsInspector ?? false
+            record.view = DocumentRecord.View(mode: mode.rawValue, selection: tokens, showsInspector: showsInspector)
+        }
+        needsBookmark = false
     }
 
     // MARK: Analysis
@@ -278,6 +370,7 @@ final class DocumentSession {
         if !isReadOnlyText { editor.setStructure(analysis.tree) }
         if !searchText.isEmpty { searchTextChanged() }
         attachThemeSchema()
+        findSchema()
         report = nil
         contentProblems = []
         choicesAreCurrent = false
@@ -289,7 +382,7 @@ final class DocumentSession {
 
     /// A theme's file says it's one, and Bracket has the schema.
     private func attachThemeSchema() {
-        guard attached == nil, isTheme, fileURL.flatMap(SchemaMemory.schema(for:)) == nil else { return }
+        guard attached == nil, !isDetached, isTheme else { return }
         use(AttachedSchema(builtIn: ColorTheme.schemaText, name: "theme.schema.json"))
     }
 
@@ -426,6 +519,7 @@ final class DocumentSession {
     }
 
     private func modeChanged(from old: Mode) {
+        rememberSoon()
         // The same value stays in view.
         guard isCurrent, let tree, let selection, selection < tree.count else { return }
         switch mode {
@@ -544,12 +638,14 @@ final class DocumentSession {
     private func attachRememberedSchema() {
         guard let fileURL else { return }
         if let name = LaunchOptions.schemaName {
-            use(AttachedSchema(url: fileURL.deletingLastPathComponent().appending(path: name)))
+            use(AttachedSchema(url: fileURL.deletingLastPathComponent().appending(path: name), isRemembered: false))
             return
         }
-        switch SchemaMemory.schema(for: fileURL) {
-        case .file(let url)?: use(AttachedSchema(url: url))
-        case .draft(let text, let isEdited)?: use(AttachedSchema(draft: text, name: draftName, isEdited: isEdited))
+        switch DocumentMemory.record(for: fileURL)?.schema {
+        case .file(let link)?: use(AttachedSchema(link: link))
+        case .draft(let name, let isEdited)?:
+            if let text = DocumentMemory.draft(name) { use(AttachedSchema(draft: text, name: draftName, isEdited: isEdited)) }
+        case .detached?: isDetached = true
         case nil:
             #if !os(macOS)
             // The sample made from the launch screen comes without its schema file.
@@ -557,6 +653,79 @@ final class DocumentSession {
                 use(AttachedSchema(draft: SampleDocument.orderSchema, name: SampleDocument.schemaName))
             }
             #endif
+        }
+    }
+
+    /// Looks again for a schema that wasn't there, or that couldn't be read.
+    private func lookForSchema() {
+        attached?.look()
+        searched = nil
+        findSchema()
+    }
+
+    /// Uses the schema the document names, or the one its own name leads to. One that someone chose
+    /// stays, and so does having none after someone detached it.
+    private func findSchema() {
+        guard let fileURL, tree != nil, !isSchema, !isTheme, !isDetached, LaunchOptions.schemaName == nil else {
+            slots[.schema] = nil
+            searched = nil
+            suggestion = nil
+            return
+        }
+        let name = namedSchema
+        if let attached {
+            guard let link = attached.link, link.isAutomatic, !attached.hasUnsavedEdits, link.named != name || attached.unavailable != nil else {
+                // The name is back to what it was.
+                slots[.schema] = nil
+                searched = nil
+                return
+            }
+        }
+        if let searched, searched == (fileURL, name) { return }
+        let isTyping = searched != nil
+        searched = (fileURL, name)
+        slots[.schema] = Task {
+            if isTyping { guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return } }
+            let result = await SchemaSearch.run(for: fileURL, naming: name)
+            guard !Task.isCancelled else { return }
+            finishSearch(result, naming: name)
+        }
+    }
+
+    private func finishSearch(_ result: SchemaSearch, naming name: String?) {
+        if case .found(let url) = result {
+            guard attached?.url?.stableFilePath != url.stableFilePath || attached?.link?.named != name else { return }
+            use(AttachedSchema(url: url, isAutomatic: true, named: name))
+            return
+        }
+        if let attached {
+            // It was found by a name that the document no longer has.
+            guard attached.link?.named != name else { return }
+            removeSchema(remembering: nil)
+        }
+        suggestion =
+            switch result {
+            case .needsFolder(let url): .allowFolder(of: url)
+            case .absent(let url): .absent(url.lastPathComponent)
+            case .found, .nothing: nil
+            }
+    }
+
+    /// Asks for the folder the document is in, where files can't be seen without asking.
+    var canAskForFolder: Bool {
+        guard attached == nil, !isSchema, let fileURL else { return false }
+        return !FolderAccess.shared.covers(fileURL)
+    }
+
+    /// Someone chose a folder that Bracket can read.
+    func allowFolder(_ folder: URL, for file: URL) {
+        do {
+            isDetached = false
+            try FolderAccess.shared.allow(folder)
+            guard !FolderAccess.shared.covers(file) else { return }
+            notify(String(localized: "“\(file.lastPathComponent)” isn’t in “\(FolderAccess.name(of: folder))”."))
+        } catch {
+            notify(error.localizedDescription)
         }
     }
 
@@ -568,7 +737,6 @@ final class DocumentSession {
     /// Validates with the schema in a file, now and each time the document is opened.
     func attachSchema(at url: URL) {
         use(AttachedSchema(url: url))
-        if let fileURL { SchemaMemory.remember(url, for: fileURL) }
     }
 
     /// Validates with a draft, which is kept with the document until it's saved as a file.
@@ -577,20 +745,27 @@ final class DocumentSession {
     func detachSchema() {
         replacingDraft { [weak self] in
             guard let self else { return }
-            attached?.close(isDetaching: true)
-            attached = nil
-            if subject == .schema { subject = .document }
-            if let fileURL { SchemaMemory.remember(nil, for: fileURL) }
-            report = nil
-            needsValidation = false
-            updateIssues()
-            updateNotes()
+            isDetached = true
+            suggestion = nil
+            slots[.schema] = nil
+            removeSchema(remembering: .detached)
         }
+    }
+
+    private func removeSchema(remembering schema: DocumentRecord.Schema?) {
+        attached?.close(isDetaching: true)
+        attached = nil
+        if subject == .schema { subject = .document }
+        if let fileURL { DocumentMemory.update(fileURL) { $0.schema = schema } }
+        report = nil
+        needsValidation = false
+        updateIssues()
+        updateNotes()
     }
 
     /// Does something that discards the attached draft, asking first if someone worked on it.
     func replacingDraft(_ action: @escaping () -> Void) {
-        guard let attached, attached.isDraft, attached.isEdited else {
+        guard attached?.holdsWork == true else {
             action()
             return
         }
@@ -609,7 +784,10 @@ final class DocumentSession {
     private func use(_ schema: AttachedSchema) {
         attached?.close(isDetaching: true)
         attached = schema
+        isDetached = false
+        suggestion = nil
         schema.onChange = { [weak self] in self?.schemaChanged() }
+        schema.onLoss = { [weak self] in self?.schemaLost() }
         schema.documentURL = fileURL
         // A draft that comes from its own sheet is already loaded.
         if case .loading = schema.state {
@@ -624,6 +802,14 @@ final class DocumentSession {
         choicesAreCurrent = false
         validate()
         updateNotes()
+    }
+
+    private func schemaLost() {
+        guard let attached, let message = attached.unavailable else { return }
+        notify(attached.document == nil && attached.editor == nil ? message : String(localized: "\(message) Bracket is using a saved copy."))
+        // Another may do, for a document that led to this one by itself.
+        searched = nil
+        findSchema()
     }
 
     /// The schema's editor is only hidden, and keys mustn't go on changing it.

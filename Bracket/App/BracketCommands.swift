@@ -47,6 +47,11 @@ struct SchemaCommands: View {
         Section {
             Button("Attach Schema…", systemImage: "link") { session?.request(.schema) }
                 .disabled(session == nil || session?.isSchema == true)
+            #if !os(macOS)
+            if let session, session.canAskForFolder, let url = session.fileURL {
+                Button("Find Schema in Folder…", systemImage: "folder") { session.request(.folder(of: url)) }
+            }
+            #endif
             if let session, session.attached?.isDraft == true {
                 Button("Save Schema…", systemImage: "square.and.arrow.down") { session.savesDraft = true }
             }
