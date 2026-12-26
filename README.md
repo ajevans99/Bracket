@@ -48,6 +48,8 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
   sidebar to locate the file or save the copy.
 - **Problems** are marked in the text and the tree, and listed in the sidebar. Click one to select
   the value. The inspector shows the rule it broke, and Show Rule in Schema opens the schema there.
+- **See what's wrong in place.** Rest the pointer on a marked value, or on the dot beside its line. On
+  iPhone and iPad, tap it.
 - **Read a schema as an outline** with its types, descriptions, and requirements. Open a schema by
   itself, or select the attached one in the sidebar.
 - **See what applies.** The inspector shows what the schema says about a value: its description, default,

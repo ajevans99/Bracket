@@ -64,6 +64,7 @@ struct CodeEditor: NSViewRepresentable {
         ) {
             guard editedMask.contains(.editedCharacters), !isLoading else { return }
             model.edited(textStorage.string as NSString, range: editedRange, delta: delta)
+            textView?.popover.close()
             // Room for the line numbers is made in `layout`, because TextKit is still processing the edit.
             textView?.container?.needsLayout = true
         }
@@ -172,7 +173,9 @@ final class EditorContainer: NSView {
     /// Keeps the numbers beside the lines on screen.
     @objc private func scrolled() {
         let visible = scrollView.contentView.documentVisibleRect
-        gutter.frame = NSRect(x: 0, y: visible.minY, width: textView.gutterWidth, height: visible.height)
+        let frame = NSRect(x: 0, y: visible.minY, width: textView.gutterWidth, height: visible.height)
+        if gutter.frame.origin != frame.origin { textView.popover.close() }
+        gutter.frame = frame
         gutter.needsDisplay = true
     }
 
@@ -224,6 +227,7 @@ final class EditorNSTextView: NSTextView, EditorTextView {
     weak var container: EditorContainer?
     weak var coordinator: CodeEditor.Coordinator?
     var gutterWidth: CGFloat = 0
+    private(set) lazy var popover = MarkPopover(view: self)
 
     override var textContainerOrigin: NSPoint { NSPoint(x: gutterWidth, y: textContainerInset.height) }
 
@@ -282,8 +286,60 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         restyle([NSRange(location: 0, length: textStorage.length)])
     }
 
+    // MARK: Problems under the pointer
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard !trackingAreas.contains(where: { $0.userInfo?["marks"] != nil }) else { return }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: ["marks": true]))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        popover.point(at: marks(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        popover.point(at: nil)
+    }
+
+    private func marks(at point: NSPoint) -> MarkPopover.Target? {
+        guard let model, !model.marks.isEmpty, !isHiddenOrHasHiddenAncestor else { return nil }
+        let text = string as NSString
+        let location = characterIndexForInsertion(at: NSPoint(x: max(point.x, gutterWidth), y: point.y))
+        guard point.x < gutterWidth else {
+            return model.marks(at: point, near: location, slop: CGSize(width: 2, height: 2), rects: rects)
+        }
+        return model.marks(onLine: text.lineRange(for: NSRange(location: min(location, text.length), length: 0)), rects: rects)
+    }
+
+    /// Where text is, line by line.
+    private func rects(_ range: NSRange) -> [CGRect] {
+        guard let layoutManager = textLayoutManager, let content = layoutManager.textContentManager,
+            let start = content.location(content.documentRange.location, offsetBy: min(range.location, (string as NSString).length))
+        else { return [] }
+        let end = content.location(start, offsetBy: range.length) ?? content.documentRange.endLocation
+        guard let textRange = NSTextRange(location: start, end: end) else { return [] }
+        var rects: [CGRect] = []
+        let origin = textContainerOrigin
+        layoutManager.enumerateTextSegments(in: textRange, type: .standard) { _, frame, _, _ in
+            rects.append(CGRect(origin: frame.origin, size: CGSize(width: max(frame.width, 6), height: frame.height)).offsetBy(dx: origin.x, dy: origin.y))
+            return true
+        }
+        return rects
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { popover.close() }
+    }
+
     /// ⌘-click opens a link, like in other editors.
     override func mouseDown(with event: NSEvent) {
+        popover.close()
         if event.modifierFlags.contains(.command), let url = link(at: event) {
             Platform.open(url)
         } else {

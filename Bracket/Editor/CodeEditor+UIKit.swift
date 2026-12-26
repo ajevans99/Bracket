@@ -58,6 +58,7 @@ struct CodeEditor: UIViewRepresentable {
         textView.delegate = coordinator
         textView.textStorage.delegate = coordinator
         coordinator.textView = textView
+        coordinator.watchForMarks(in: textView)
         textView.linesChanged()
         model.attach(textView)
         return textView
@@ -74,10 +75,11 @@ struct CodeEditor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ textView: EditorUITextView, coordinator: Coordinator) {
+        textView.popover.close()
         coordinator.model.detach(textView)
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, NSTextStorageDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, NSTextStorageDelegate, UIGestureRecognizerDelegate {
         let model: EditorModel
         weak var textView: EditorUITextView?
         /// Set while the text is replaced from disk, which isn't an edit.
@@ -86,6 +88,39 @@ struct CodeEditor: UIViewRepresentable {
         init(model: EditorModel) {
             self.model = model
         }
+
+        // MARK: Problems under a finger or the pointer
+
+        func watchForMarks(in textView: EditorUITextView) {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            textView.addGestureRecognizer(tap)
+            #if os(iOS)
+            textView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered)))
+            #endif
+        }
+
+        /// The text view's own taps place the insertion point.
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        @objc private func tapped(_ tap: UITapGestureRecognizer) {
+            guard let textView else { return }
+            let target = textView.marks(at: tap.location(in: textView), slop: CGSize(width: 10, height: 6))
+            // The onscreen keyboard may be about to move the text.
+            let isMoving = textView.isEditable && !textView.isFirstResponder && GCKeyboard.coalesced == nil
+            textView.popover.show(target, after: isMoving && target != nil ? .milliseconds(500) : .zero)
+        }
+
+        #if os(iOS)
+        @objc private func hovered(_ hover: UIHoverGestureRecognizer) {
+            guard let textView else { return }
+            let isOver = hover.state == .began || hover.state == .changed
+            textView.popover.point(at: isOver ? textView.marks(at: hover.location(in: textView), slop: CGSize(width: 2, height: 2)) : nil)
+        }
+        #endif
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { textView?.popover.close() }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
             model.isFocused = true
@@ -141,6 +176,7 @@ struct CodeEditor: UIViewRepresentable {
             guard editedMask.contains(.editedCharacters), !isLoading else { return }
             model.edited(textStorage.string as NSString, range: editedRange, delta: delta)
             textView?.edited()
+            textView?.popover.close()
         }
     }
 }
@@ -153,6 +189,7 @@ final class EditorUITextView: UITextView, EditorTextView {
     private let storage = NSTextStorage()
     var showsLineNumbers = true
     private(set) lazy var gutter = GutterView(textView: self)
+    private(set) lazy var popover = MarkPopover(view: self)
 
     init(font: UIFont) {
         styler = EditorStyler(font: font)
@@ -253,6 +290,30 @@ final class EditorUITextView: UITextView, EditorTextView {
         guard abs(offset - contentOffset.y) > 1 else { return false }
         contentOffset.y = offset
         return true
+    }
+
+    func marks(at point: CGPoint, slop: CGSize) -> MarkPopover.Target? {
+        guard let model, !model.marks.isEmpty, textStorage.length > 0, alpha > 0 else { return nil }
+        let inContainer = CGPoint(x: point.x - textContainerInset.left, y: point.y - textContainerInset.top)
+        let location = layoutManager.characterIndex(for: inContainer, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+        guard !showsLineNumbers || point.x >= textContainerInset.left else {
+            return model.marks(onLine: (textStorage.string as NSString).lineRange(for: NSRange(location: location, length: 0)), rects: rects)
+        }
+        return model.marks(at: point, near: location, slop: slop, rects: rects)
+    }
+
+    /// Where text is, line by line.
+    private func rects(_ range: NSRange) -> [CGRect] {
+        // At the end of the text, the last character stands for what's missing after it.
+        let location = min(range.location, textStorage.length - 1)
+        let characters = NSRange(location: location, length: min(range.length, textStorage.length - location))
+        let glyphs = layoutManager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+        var rects: [CGRect] = []
+        layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) {
+            rect, _ in
+            rects.append(rect.offsetBy(dx: self.textContainerInset.left, dy: self.textContainerInset.top))
+        }
+        return rects
     }
 
     /// Points out a value, because a text view that isn't focused doesn't show its selection.
