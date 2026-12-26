@@ -9,7 +9,7 @@ let package = Package(
     ],
     dependencies: [
         // Before 1.0, a minor release can break its API, so only patches are picked up.
-        .package(url: "https://github.com/ajevans99/swift-json-schema", .upToNextMinor(from: "0.15.0")),
+        .package(url: "https://github.com/ajevans99/swift-json-schema", .upToNextMinor(from: "0.16.0")),
         // JSONValue keeps objects in an OrderedDictionary.
         .package(url: "https://github.com/apple/swift-collections", from: "1.1.0"),
     ],

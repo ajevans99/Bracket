@@ -20,7 +20,7 @@ public struct SchemaDraft: Sendable, Hashable {
     public func make(from tree: JSONTree, indent: JSONFormatter.Indent = .twoSpaces) throws -> String {
         var shape = Shape()
         try Self.add(JSONTree.root, of: tree, to: &shape)
-        var schema: OrderedDictionary<String, JSONValue> = ["$schema": .string(SchemaDocument.metaschemaURI)]
+        var schema: JSONValue.Object = ["$schema": .string(SchemaDocument.metaschemaURI)]
         if let title, !title.isEmpty { schema["title"] = .string(title) }
         schema.merge(describe(shape)) { first, _ in first }
         // Laid out the way Bracket formats everything else.
@@ -34,7 +34,7 @@ public struct SchemaDraft: Sendable, Hashable {
         var hasFractions = false
         /// The formats every string so far has had.
         var formats: Set<String>?
-        var properties: OrderedDictionary<String, Shape> = [:]
+        var properties: OrderedDictionary<JSONKey, Shape> = [:]
         var timesPresent = 0
         /// The shape of an array's items. Boxed, because a struct can't contain itself.
         var items: [Shape] = []
@@ -60,9 +60,9 @@ public struct SchemaDraft: Sendable, Hashable {
             if shape.items.isEmpty { shape.items = [Shape()] }
             for child in tree.children(node) { try add(child, of: tree, to: &shape.items[0]) }
         case .object:
-            var seen = Set<String>()
+            var seen = Set<JSONKey>()
             for child in tree.children(node) {
-                let key = tree.key(child) ?? ""
+                let key = JSONKey(tree.key(child) ?? "")
                 if seen.insert(key).inserted { shape.properties[key, default: Shape()].timesPresent += 1 }
                 try add(child, of: tree, to: &shape.properties[key, default: Shape()])
             }
@@ -80,8 +80,8 @@ public struct SchemaDraft: Sendable, Hashable {
         format == "uri" ? text.contains("://") : !text.isEmpty
     }
 
-    private func describe(_ shape: Shape) -> OrderedDictionary<String, JSONValue> {
-        var schema: OrderedDictionary<String, JSONValue> = [:]
+    private func describe(_ shape: Shape) -> JSONValue.Object {
+        var schema: JSONValue.Object = [:]
         var types: [String] = []
         for kind in JSONKind.allCases where shape.counts[kind] != nil {
             types.append(kind == .number ? (shape.hasFractions ? "number" : "integer") : String(describing: kind))
@@ -96,7 +96,7 @@ public struct SchemaDraft: Sendable, Hashable {
                 schema["additionalProperties"] = .object(describe(values))
             } else {
                 schema["properties"] = .object(OrderedDictionary(uniqueKeysWithValues: shape.properties.map { ($0.key, .object(describe($0.value))) }))
-                let required = shape.properties.filter { $0.value.timesPresent == objects }.map { JSONValue.string($0.key) }
+                let required = shape.properties.filter { $0.value.timesPresent == objects }.map { JSONValue.string($0.key.rawValue) }
                 if requiresKeys, !required.isEmpty { schema["required"] = .array(required) }
             }
         }
@@ -107,7 +107,7 @@ public struct SchemaDraft: Sendable, Hashable {
     /// The shape shared by the values of an object used as a lookup table, whose keys are data, such
     /// as IDs. `nil` for an ordinary object.
     private static func mapValues(_ shape: Shape) -> Shape? {
-        guard shape.properties.count >= 8, shape.properties.keys.allSatisfy(isIdentifier) else { return nil }
+        guard shape.properties.count >= 8, shape.properties.keys.allSatisfy({ isIdentifier($0.rawValue) }) else { return nil }
         var merged = Shape()
         for value in shape.properties.values { merge(value, into: &merged) }
         return merged

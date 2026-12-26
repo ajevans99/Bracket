@@ -5,6 +5,16 @@ import Testing
 @testable import BracketCore
 
 struct ValidationTests {
+    @Test("Keys that look alike and aren’t the same are kept apart")
+    func keysThatLookAlike() async throws {
+        // “é” as one character, and as a letter with an accent. An Arabic digit isn't in `\d`.
+        let schema = #"{"properties": {"\u00e9": {"type": "number"}, "e\u0301": {"type": "string"}}, "patternProperties": {"^\\d$": {"type": "null"}}}"#
+        #expect(try await validate("{\"\u{e9}\": 1, \"e\u{301}\": \"a\", \"\u{663}\": 1}", with: schema).isEmpty)
+        let problems = try await validate(#"{"\u00e9": 1, "e\u0301": 1}"#, with: schema)
+        #expect(problems.map(\.message) == ["Must be a string, not a number."])
+        #expect(problems.first?.node == 2)
+    }
+
     @Test(arguments: [
         (#"{"type": "string"}"#, "1", "Must be a string, not a number."),
         (#"{"type": ["integer", "null"]}"#, "1.5", "Must be an integer or null, not 1.5."),
@@ -17,6 +27,10 @@ struct ValidationTests {
         (#"{"format": "email"}"#, #""x""#, "Must be an email address."),
         (#"{"pattern": "^a+$"}"#, #""x""#, "Must match the pattern ^a+$"),
         (#"{"dependentRequired": {"a": ["b"]}}"#, #"{"a": 1}"#, "Missing “b”, which goes with “a”."),
+        (
+            #"{"dependentRequired": {"a": ["b", "c"], "d": ["e"]}}"#, #"{"a": 1, "d": 1}"#,
+            "Missing “b” and “c”, which go with “a”. Missing “e”, which goes with “d”."
+        ),
         (#"{"properties": {"a": {}}, "additionalProperties": false}"#, #"{"a": 1, "b": 2}"#, "“b” isn’t an allowed key."),
         (#"{"prefixItems": [{}], "items": false}"#, "[1, 2]", "Has more items than allowed."),
         (#"{"uniqueItems": true}"#, "[1, 1]", "Items can’t repeat."),

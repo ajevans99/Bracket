@@ -101,8 +101,8 @@ Bracket parses files off the main thread and builds rows only for what's on scre
 | Format | 0.3 s |
 | Search | 0.02 s |
 | Compare | 0.3 s |
-| Draft a schema | 5.5 s |
-| Validate | 47 s |
+| Draft a schema | 5.2 s |
+| Validate | 12 s |
 
 These are times for the engine in a release build. To measure yours, run
 `swift run -c release bracket-bench 100` in `BracketCore`. Parsing that file takes about 650 MB of

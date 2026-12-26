@@ -116,11 +116,11 @@ public struct SchemaValidator: Sendable {
                 translator.add("This reference leads back to itself without moving to another value, so validating would never end.", at: node, keyword: "$ref")
             }
             for schema in document.schemas {
-                if let pattern = document.keyword("pattern", in: schema), let text = tree.string(pattern), (try? Regex(text)) == nil {
+                if let pattern = document.keyword("pattern", in: schema), let text = tree.string(pattern), SchemaDocument.regex(text) == nil {
                     translator.add("This isn’t a valid regular expression.", at: pattern, keyword: "pattern")
                 }
                 if let patterns = document.keyword("patternProperties", in: schema), tree.kind(patterns) == .object {
-                    for pattern in tree.children(patterns) where (try? Regex(tree.key(pattern) ?? "")) == nil {
+                    for pattern in tree.children(patterns) where SchemaDocument.regex(tree.key(pattern) ?? "") == nil {
                         translator.add("This key isn’t a valid regular expression.", at: pattern, keyword: "patternProperties")
                     }
                 }
@@ -155,11 +155,11 @@ extension JSONTree {
     /// ``LargeStack``.
     ///
     /// - Parameter change: Changes an object before it's used.
-    func jsonValue(_ node: Node = JSONTree.root, change: ((Node, inout OrderedDictionary<String, JSONValue>) -> Void)? = nil) -> JSONValue {
+    func jsonValue(_ node: Node = JSONTree.root, change: ((Node, inout JSONValue.Object) -> Void)? = nil) -> JSONValue {
         switch kind(node) {
         case .object:
-            var object = OrderedDictionary<String, JSONValue>(minimumCapacity: childCount(node))
-            for child in children(node) { object[key(child) ?? ""] = jsonValue(child, change: change) }
+            var object = JSONValue.Object(minimumCapacity: childCount(node))
+            for child in children(node) { object[JSONKey(key(child) ?? "")] = jsonValue(child, change: change) }
             change?(node, &object)
             return .object(object)
         case .array:

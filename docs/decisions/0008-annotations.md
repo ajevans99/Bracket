@@ -27,7 +27,8 @@ swift-json-schema returns annotations for what applied, but a schema with none, 
 
 ## Consequences
 
-- Validating with a schema that has choices takes up to about 30% longer. Other schemas aren't affected.
+- Validating with a schema that has choices takes longer: 0.6 seconds instead of 0.4 for 5 MB in one
+  test. Other schemas aren't affected.
 - In a document over 200 KB, defaults and deprecated keys inside choices appear once it's been validated.
 - An array item that breaks a rule loses its markers, and so do the values in it.
 - Validate JSON in Shortcuts lists the validator's own annotations. It doesn't check content inside text.

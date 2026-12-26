@@ -203,11 +203,14 @@ struct ProblemTranslator {
         case "dependentRequired":
             guard let (tree, node) = value, tree.kind(node) == .object else { break }
             let object = resolver.node(atPointer: error.instanceLocation.jsonPointerString)
+            var sentences: [String] = []
             for trigger in tree.children(node) where instance.child(object, key: tree.key(trigger) ?? "") != nil && tree.kind(trigger) == .array {
                 let missing = tree.children(trigger).compactMap(tree.string).filter { instance.child(object, key: $0) == nil }
                 guard !missing.isEmpty else { continue }
-                return "Missing \(Self.list(missing.map { "“\($0)”" }, "and")), which \(missing.count == 1 ? "goes" : "go") with “\(tree.key(trigger) ?? "")”."
+                sentences.append(
+                    "Missing \(Self.list(missing.map { "“\($0)”" }, "and")), which \(missing.count == 1 ? "goes" : "go") with “\(tree.key(trigger) ?? "")”.")
             }
+            if !sentences.isEmpty { return sentences.joined(separator: " ") }
         case "not": return "Fits a schema it must not fit."
         case "boolean":
             let location = error.instanceLocation.jsonPointerString
@@ -278,7 +281,7 @@ struct ProblemTranslator {
 /// Finds many values by pointer without walking the same long arrays each time.
 private struct PathResolver {
     let tree: JSONTree
-    private var members: [JSONTree.Node: [String: JSONTree.Node]] = [:]
+    private var members: [JSONTree.Node: [JSONKey: JSONTree.Node]] = [:]
     private var items: [JSONTree.Node: [JSONTree.Node]] = [:]
 
     init(tree: JSONTree) { self.tree = tree }
@@ -300,9 +303,9 @@ private struct PathResolver {
             return list[index]
         }
         if members[node] == nil {
-            members[node] = Dictionary(tree.children(node).map { (tree.key($0) ?? "", $0) }, uniquingKeysWith: { _, last in last })
+            members[node] = Dictionary(tree.children(node).map { (JSONKey(tree.key($0) ?? ""), $0) }, uniquingKeysWith: { _, last in last })
         }
-        return members[node]?[token]
+        return members[node]?[JSONKey(token)]
     }
 }
 

@@ -39,9 +39,9 @@ enum ChoiceMarker {
         guard !choices.isEmpty || !document.conditionsWithoutElse.isEmpty else { return document.tree.jsonValue() }
         let conditions = Set(document.conditionsWithoutElse)
         return document.tree.jsonValue(JSONTree.root) { node, object in
-            if choices.contains(node) { object[keyword] = .string(String(node)) }
+            if choices.contains(node) { object[JSONKey(keyword)] = .string(String(node)) }
             // That `if` failed is also worth knowing: it means `then` doesn't apply.
-            if conditions.contains(node) { object["else"] = .object([keyword: .string(String(node))]) }
+            if conditions.contains(node) { object["else"] = .object([JSONKey(keyword): .string(String(node))]) }
         }
     }
 }

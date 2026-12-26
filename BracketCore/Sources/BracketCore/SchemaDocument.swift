@@ -147,6 +147,11 @@ public struct SchemaDocument: Sendable {
         described(applying(at: path))
     }
 
+    /// A pattern that matches the way validating does.
+    static func regex(_ pattern: String) -> Regex<AnyRegexOutput>? {
+        try? Regex(pattern).matchingSemantics(.unicodeScalar).asciiOnlyDigits().asciiOnlyWordCharacters()
+    }
+
     func step(_ component: JSONPath.Component, from schema: Node) -> [Node] {
         switch component {
         case .key(let key):
@@ -154,7 +159,7 @@ public struct SchemaDocument: Sendable {
             if let property = keyword("properties", in: schema).flatMap({ tree.child($0, key: key) }) { result.append(property) }
             if let patterns = keyword("patternProperties", in: schema), tree.kind(patterns) == .object {
                 for pattern in tree.children(patterns) {
-                    guard let text = tree.key(pattern), let regex = try? Regex(text) else { continue }
+                    guard let text = tree.key(pattern), let regex = Self.regex(text) else { continue }
                     if key.firstMatch(of: regex) != nil { result.append(pattern) }
                 }
             }

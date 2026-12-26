@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ajevans99/swift-json-schema",
       "state" : {
-        "revision" : "a00dde585b7f55b343214cece9afcfeb613e7899",
-        "version" : "0.15.0"
+        "revision" : "b53ceaf8d239135c769ef055b07c628b3887003d",
+        "version" : "0.16.0"
       }
     },
     {
