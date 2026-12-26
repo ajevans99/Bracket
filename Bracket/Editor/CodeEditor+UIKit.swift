@@ -303,7 +303,7 @@ final class EditorUITextView: UITextView, EditorTextView {
 
     #if !os(visionOS)
     /// The characters JSON needs most, which the onscreen keyboard keeps on other pages.
-    private lazy var keyBar: UIToolbar = {
+    private lazy var keyBar: KeyBar = {
         let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 48))
         let items = ["{", "}", "[", "]", "\"", ":", ","].map { character in
             // Images share one piece of glass, and titles don't.
@@ -312,8 +312,7 @@ final class EditorUITextView: UITextView, EditorTextView {
             return item
         }
         bar.items = items
-        bar.sizeToFit()
-        return bar
+        return KeyBar(toolbar: bar)
     }()
 
     private static func glyph(_ character: String) -> UIImage {
@@ -331,6 +330,30 @@ final class EditorUITextView: UITextView, EditorTextView {
     }
     #endif
 }
+
+#if !os(visionOS)
+/// Holds a toolbar just above the keyboard, which would otherwise touch it.
+private final class KeyBar: UIView {
+    private static let gap: CGFloat = 8
+
+    init(toolbar: UIToolbar) {
+        toolbar.sizeToFit()
+        super.init(frame: CGRect(x: 0, y: 0, width: toolbar.frame.width, height: toolbar.frame.height + Self.gap))
+        autoresizingMask = .flexibleWidth
+        toolbar.autoresizingMask = .flexibleWidth
+        addSubview(toolbar)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Lets touches in the gap reach the text behind it.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let view = super.hitTest(point, with: event)
+        return view === self ? nil : view
+    }
+}
+#endif
 
 final class GutterView: UIView {
     private weak var textView: EditorUITextView?
