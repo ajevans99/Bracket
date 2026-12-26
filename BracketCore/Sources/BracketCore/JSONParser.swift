@@ -7,6 +7,8 @@ public struct JSONSyntaxError: Error, Sendable, Hashable, LocalizedError {
     public var range: Range<Int>
     public var line: Int
     public var column: Int
+    /// What would put it right, when there's one obvious way.
+    public var fix: Fix?
 
     public var errorDescription: String? { message }
 }
@@ -32,7 +34,7 @@ extension JSONTree {
             }
         } catch let failure as JSONParser.Failure {
             let position = source.position(ofByte: failure.range.lowerBound)
-            throw JSONSyntaxError(message: failure.message, range: failure.range, line: position.line, column: position.column)
+            throw JSONSyntaxError(message: failure.message, range: failure.range, line: position.line, column: position.column, fix: failure.fix)
         }
     }
 
@@ -44,6 +46,14 @@ private struct JSONParser {
     struct Failure: Error {
         var message: String
         var range: Range<Int>
+        var fix: Fix?
+
+        /// - Parameter fix: What to call the fix, and what to replace the range with.
+        init(message: String, range: Range<Int>, fix: (title: String, text: String)? = nil) {
+            self.message = message
+            self.range = range
+            self.fix = fix.map { Fix(title: $0.title, edit: TextEdit(range: range, replacement: $0.text)) }
+        }
     }
 
     typealias Record = JSONTree.Record
@@ -91,7 +101,7 @@ private struct JSONParser {
                 index += 1
                 skipWhitespace()
                 if index < bytes.count, bytes[index] == close {
-                    throw Failure(message: "Remove the comma after the last \(isObject ? "key" : "item").", range: comma..<comma + 1)
+                    throw Failure(message: "Remove the comma after the last \(isObject ? "key" : "item").", range: comma..<comma + 1, fix: Self.removeComma)
                 }
                 guard index < bytes.count else { continue }
             }
@@ -109,9 +119,9 @@ private struct JSONParser {
 
     private mutating func parseMember() throws {
         guard bytes[index] == JSONByte.quote else {
-            if bytes[index] == UInt8(ascii: "'") { throw Failure(message: "Use double quotes around keys.", range: index..<tokenEnd()) }
-            if bytes[index] == JSONByte.comma { throw Failure(message: "Remove the extra comma.", range: index..<index + 1) }
-            throw comment ?? Failure(message: "Put double quotes around this key.", range: index..<tokenEnd())
+            if bytes[index] == UInt8(ascii: "'") { throw Failure(message: "Use double quotes around keys.", range: singleQuoted, fix: requoted) }
+            if bytes[index] == JSONByte.comma { throw Failure(message: "Remove the extra comma.", range: index..<index + 1, fix: Self.removeComma) }
+            throw comment ?? Failure(message: "Put double quotes around this key.", range: index..<tokenEnd(), fix: quotedToken)
         }
         let keyStart = index
         let hasEscapes = try skipString()
@@ -301,7 +311,7 @@ private struct JSONParser {
         guard digit(index) else { throw Failure(message: "This isn’t a number JSON allows.", range: start..<max(tokenEnd(from: start), start + 1)) }
         if bytes[index] == UInt8(ascii: "0") {
             index += 1
-            if digit(index) { throw Failure(message: "Numbers can’t start with a zero.", range: start..<tokenEnd(from: start)) }
+            if digit(index) { throw Failure(message: "Numbers can’t start with a zero.", range: start..<tokenEnd(from: start), fix: withoutZeros(start)) }
         } else {
             while digit(index) { index += 1 }
         }
@@ -348,7 +358,35 @@ private struct JSONParser {
         guard bytes[index] == JSONByte.slash || bytes[index] == UInt8(ascii: "#") else { return nil }
         var end = index
         while end < bytes.count, bytes[end] != JSONByte.newline { end += 1 }
-        return Failure(message: "JSON doesn’t allow comments.", range: index..<end)
+        return Failure(message: "JSON doesn’t allow comments.", range: index..<end, fix: ("Remove Comment", ""))
+    }
+
+    private static let removeComma = (title: "Remove Comma", text: "")
+
+    /// The text between single quotation marks at ``index``, with them. Only up to the end of the line.
+    private var singleQuoted: Range<Int> {
+        var end = index + 1
+        while end < bytes.count, bytes[end] != UInt8(ascii: "'"), bytes[end] != JSONByte.newline, bytes[end] != JSONByte.carriageReturn { end += 1 }
+        return end < bytes.count && bytes[end] == UInt8(ascii: "'") ? index..<end + 1 : index..<tokenEnd()
+    }
+
+    private var requoted: (title: String, text: String)? {
+        let range = singleQuoted
+        guard range.count > 1, bytes[range.upperBound - 1] == UInt8(ascii: "'") else { return nil }
+        return ("Use Double Quotes", JSONText.quoted(String(decoding: bytes[range.lowerBound + 1..<range.upperBound - 1], as: UTF8.self)))
+    }
+
+    private var quotedToken: (title: String, text: String)? {
+        let range = index..<tokenEnd()
+        guard range.allSatisfy({ JSONByte.isWordCharacter(bytes[$0]) || bytes[$0] == UInt8(ascii: "-") }) else { return nil }
+        return ("Add Quotes", JSONText.quoted(String(decoding: bytes[range], as: UTF8.self)))
+    }
+
+    private func withoutZeros(_ start: Int) -> (title: String, text: String)? {
+        let text = String(decoding: bytes[start..<tokenEnd(from: start)], as: UTF8.self)
+        let digits = text.drop { $0 == "-" }.drop { $0 == "0" }
+        let number = (text.hasPrefix("-") ? "-" : "") + (digits.first?.isNumber == true ? "" : "0") + digits
+        return ("Change to \(number)", number)
     }
 
     private func missingComma(isObject: Bool) -> Failure {
@@ -357,8 +395,12 @@ private struct JSONParser {
         if byte == (isObject ? JSONByte.closeBracket : JSONByte.closeBrace) {
             return Failure(message: isObject ? "Close this object with a brace." : "Close this array with a bracket.", range: index..<index + 1)
         }
-        return Failure(
+        var failure = Failure(
             message: "Add a comma before this \(isObject ? "key" : "item").", range: index..<(byte == JSONByte.quote ? keyEnd(from: index) : tokenEnd()))
+        var end = index
+        while end > 0, JSONByte.isWhitespace(bytes[end - 1]) { end -= 1 }
+        failure.fix = Fix(title: "Add Comma", edit: TextEdit(range: end..<end, replacement: ","))
+        return failure
     }
 
     private func unexpectedValue() -> Failure {
@@ -366,18 +408,18 @@ private struct JSONParser {
         let end = tokenEnd()
         let range = index..<end
         switch bytes[index] {
-        case JSONByte.comma: return Failure(message: "Remove the extra comma.", range: range)
-        case UInt8(ascii: "'"): return Failure(message: "Use double quotes around strings.", range: range)
+        case JSONByte.comma: return Failure(message: "Remove the extra comma.", range: range, fix: Self.removeComma)
+        case UInt8(ascii: "'"): return Failure(message: "Use double quotes around strings.", range: singleQuoted, fix: requoted)
         case JSONByte.closeBrace, JSONByte.closeBracket: return Failure(message: "This closes something that isn’t open.", range: range)
         case UInt8(ascii: "+"), UInt8(ascii: "."): return Failure(message: "This isn’t a number JSON allows.", range: range)
         default: break
         }
         switch String(decoding: bytes[range], as: UTF8.self) {
-        case "True", "TRUE": return Failure(message: "Write true in lowercase.", range: range)
-        case "False", "FALSE": return Failure(message: "Write false in lowercase.", range: range)
-        case "None", "nil", "NULL", "Null", "undefined": return Failure(message: "Use null for no value.", range: range)
+        case "True", "TRUE": return Failure(message: "Write true in lowercase.", range: range, fix: ("Change to true", "true"))
+        case "False", "FALSE": return Failure(message: "Write false in lowercase.", range: range, fix: ("Change to false", "false"))
+        case "None", "nil", "NULL", "Null", "undefined": return Failure(message: "Use null for no value.", range: range, fix: ("Change to null", "null"))
         case "NaN", "Infinity": return Failure(message: "JSON has no NaN or infinity.", range: range)
-        default: return Failure(message: "Put double quotes around text.", range: range)
+        default: return Failure(message: "Put double quotes around text.", range: range, fix: quotedToken)
         }
     }
 }

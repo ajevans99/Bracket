@@ -8,6 +8,25 @@ struct EditorMark: Equatable {
     var range: NSRange
     var severity: Issue.Severity
     var message: String
+    /// What's wrong by a schema's rules, to find fixes for it when they're wanted.
+    var problem: Problem?
+    /// How to fix a mistake in the JSON itself.
+    var fix: Fix?
+}
+
+/// What an editor asks of whatever its text belongs to.
+struct EditorSource {
+    enum Schema {
+        case document(SchemaDocument)
+        /// The one for schemas.
+        case standard
+    }
+
+    /// What suggestions come from.
+    var schema: () -> Schema?
+    /// What would fix a problem, with the text as it is now.
+    var fixes: (Problem) -> [Fix]
+    var apply: (Fix) -> Void
 }
 
 /// What the schema says about a value in the editor.
@@ -32,6 +51,10 @@ protocol EditorTextView: AnyObject {
     func restyle(_ ranges: [NSRange])
     func restyleAll()
     func startFind()
+    /// Makes a change that came from a key or a suggestion.
+    func type(_ edit: TypedEdit)
+    /// ``EditorModel/suggestions`` changed.
+    func suggestionsChanged()
     #if !os(macOS)
     /// Whether an input method is composing text.
     var isComposing: Bool { get }
@@ -67,6 +90,17 @@ final class EditorModel {
     private(set) var line = 1
     private(set) var column = 1
     var isFocused = false
+    @ObservationIgnored var source: EditorSource?
+    /// What could go at the insertion point.
+    private(set) var suggestions: Suggestions?
+    /// Whether they're about something that's being typed, or were asked for. Otherwise they only show
+    /// where they're out of the way.
+    private(set) var isSuggesting = false
+    /// The suggestion that Return takes.
+    private(set) var chosenSuggestion = 0
+    @ObservationIgnored private var finding: Task<Void, Never>?
+    /// The text's length and the insertion point that ``suggestions`` are for.
+    @ObservationIgnored private var suggested: (length: Int, location: Int)?
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored var onSelectionChange: (() -> Void)?
     #if !os(macOS)
@@ -229,6 +263,88 @@ final class EditorModel {
         guard self.view === view else { return }
         storedText = view.editorText
         self.view = nil
+        dismissSuggestions()
+    }
+
+    // MARK: Fixes
+
+    func fixes(for mark: EditorMark) -> [Fix] {
+        if let fix = mark.fix { return [fix] }
+        return mark.problem.flatMap { source?.fixes($0) } ?? []
+    }
+
+    // MARK: Suggestions
+
+    /// Finds what could go at the insertion point.
+    ///
+    /// - Parameter isTyping: Whether someone is typing there or asked, rather than only having moved there.
+    func suggest(isTyping: Bool, isRequested: Bool = false) {
+        guard isRequested || Preferences.suggestsWhileTyping, let schema = source?.schema(), selectedRange.length == 0, length <= Limits.suggestions else {
+            dismissSuggestions()
+            return
+        }
+        let (text, location) = (text, selectedRange.location)
+        suggested = (length, location)
+        finding?.cancel()
+        finding = Task {
+            let found = await Self.find(text, location, schema)
+            guard !Task.isCancelled, selectedRange == NSRange(location: location, length: 0) else { return }
+            let context = found?.context
+            // A list doesn't open for an empty line. In quotation marks, or after a colon, something is expected.
+            let isExpected = context.map { $0.isInQuotes || !$0.typed.isEmpty || $0.role == .value && !$0.path.isRoot } ?? false
+            setSuggestions(found, isSuggesting: isRequested || isTyping && isExpected)
+        }
+    }
+
+    @concurrent
+    private static func find(_ text: String, _ location: Int, _ schema: EditorSource.Schema) async -> Suggestions? { suggestions(text, location, schema).found }
+
+    nonisolated private static func suggestions(_ text: String, _ location: Int, _ schema: EditorSource.Schema) -> (found: Suggestions?, source: SourceText) {
+        let source = SourceText(text)
+        let document: SchemaDocument? =
+            switch schema {
+            case .document(let document): document
+            case .standard: StandardSchema.document
+            }
+        return (document?.suggestions(in: source, at: source.byteOffset(ofUTF16: location)), source)
+    }
+
+    private func setSuggestions(_ new: Suggestions?, isSuggesting: Bool) {
+        let isSuggesting = isSuggesting && new != nil
+        guard new != suggestions || isSuggesting != self.isSuggesting else { return }
+        suggestions = new
+        self.isSuggesting = isSuggesting
+        chosenSuggestion = 0
+        view?.suggestionsChanged()
+    }
+
+    func dismissSuggestions() {
+        finding?.cancel()
+        suggested = nil
+        setSuggestions(nil, isSuggesting: false)
+    }
+
+    func moveSuggestion(by step: Int) {
+        guard let count = suggestions?.items.count, count > 0 else { return }
+        chosenSuggestion = min(max(chosenSuggestion + step, 0), count - 1)
+        view?.suggestionsChanged()
+    }
+
+    /// Puts a suggestion in the text, or the one that's chosen.
+    func takeSuggestion(_ suggestion: Suggestion? = nil) {
+        guard let suggestions, let view, let schema = source?.schema() else { return }
+        let wanted = suggestion ?? suggestions.items[min(chosenSuggestion, suggestions.items.count - 1)]
+        // From the text as it is now, because the list can be a moment behind it.
+        let (found, source) = Self.suggestions(text, selectedRange.location, schema)
+        guard let found, let item = found.items.first(where: { $0.literal == wanted.literal }) else {
+            dismissSuggestions()
+            Platform.beep()
+            return
+        }
+        dismissSuggestions()
+        view.type(found.edit(for: item, in: source))
+        // A key's value may have suggestions of its own.
+        if item.role == .key { suggest(isTyping: true) }
     }
 
     /// The text changed: `range` is what's new, and `delta` is how much longer the text is.
@@ -271,27 +387,13 @@ final class EditorModel {
         if self.line != line { self.line = line }
         if self.column != column { self.column = column }
         updatePair()
+        if let suggested, suggested.length == self.length, suggested.location != range.location {
+            dismissSuggestions()
+        }
+        #if !os(macOS)
+        // There they're in a bar that's out of the way.
+        if isFocused, range.length == 0 { suggest(isTyping: false) }
+        #endif
         onSelectionChange?()
-    }
-}
-
-/// What a new line starts with.
-enum EditorIndent {
-    /// What to insert for Return at `range`, and how far back from its end the insertion point goes.
-    static func newline(in text: NSString, at range: NSRange, unit: String) -> (text: String, back: Int) {
-        let line = text.lineRange(for: NSRange(location: range.location, length: 0))
-        func isSpace(_ index: Int) -> Bool { [0x20, 0x09].contains(text.character(at: index)) }
-        var end = line.location
-        while end < range.location, isSpace(end) { end += 1 }
-        let indent = text.substring(with: NSRange(location: line.location, length: end - line.location))
-        var before = range.location - 1
-        while before >= line.location, isSpace(before) { before -= 1 }
-        guard before >= line.location, [0x7B, 0x5B].contains(text.character(at: before)) else { return ("\n" + indent, 0) }
-        var after = NSMaxRange(range)
-        while after < text.length, isSpace(after) { after += 1 }
-        // A closing bracket's code is two past its opening one's.
-        let closes = after < text.length && text.character(at: after) == text.character(at: before) + 2
-        // Between brackets, the closing one gets a line of its own.
-        return closes ? ("\n" + indent + unit + "\n" + indent, indent.utf16.count + 1) : ("\n" + indent + unit, 0)
     }
 }

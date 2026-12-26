@@ -125,10 +125,12 @@ struct CodeEditor: UIViewRepresentable {
         func textViewDidBeginEditing(_ textView: UITextView) {
             model.isFocused = true
             self.textView?.gutter.setNeedsDisplay()
+            model.suggest(isTyping: false)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
             model.isFocused = false
+            model.dismissSuggestions()
             self.textView?.gutter.setNeedsDisplay()
         }
 
@@ -145,20 +147,31 @@ struct CodeEditor: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            guard let editor = self.textView else { return true }
+            guard let editor = self.textView, !editor.isComposing else { return true }
+            let content = textView.textStorage.mutableString
             switch text {
             case "\n":
-                let (inserted, back) = EditorIndent.newline(in: textView.textStorage.string as NSString, at: range, unit: Preferences.indent.text)
-                guard inserted != text else { return true }
-                editor.insert(inserted, at: range)
-                if back > 0 { textView.selectedRange = NSRange(location: textView.selectedRange.location - back, length: 0) }
+                editor.type(JSONTyping.newline(in: content, at: range, unit: Preferences.indent.text))
+            case "\t" where model.isSuggesting:
+                model.takeSuggestion()
                 return false
             case "\t" where Preferences.indent != .tab:
                 editor.insert(Preferences.indent.text, at: range)
-                return false
-            default: return true
+            case "":
+                // Delete takes one character before the insertion point.
+                guard Preferences.closesPairs, range.length == 1, textView.selectedRange == NSRange(location: NSMaxRange(range), length: 0),
+                    let edit = JSONTyping.deletingBackward(in: content, at: textView.selectedRange)
+                else { return true }
+                editor.type(edit)
+            default:
+                guard Preferences.closesPairs, let edit = JSONTyping.typing(text, in: content, at: range) else { return true }
+                editor.type(edit)
             }
+            model.suggest(isTyping: true)
+            return false
         }
+
+        func textViewDidChange(_ textView: UITextView) { model.suggest(isTyping: true) }
 
         /// The last point at which attributes can change as part of an edit.
         func textStorage(
@@ -189,7 +202,8 @@ final class EditorUITextView: UITextView, EditorTextView {
     private let storage = NSTextStorage()
     var showsLineNumbers = true
     private(set) lazy var gutter = GutterView(textView: self)
-    private(set) lazy var popover = MarkPopover(view: self)
+    private(set) lazy var popover = MarkPopover(
+        view: self, fixes: { [weak self] in self?.model?.fixes(for: $0) ?? [] }, apply: { [weak self] in self?.model?.source?.apply($0) })
 
     init(font: UIFont) {
         styler = EditorStyler(font: font)
@@ -237,6 +251,16 @@ final class EditorUITextView: UITextView, EditorTextView {
     func revert(_ range: NSRange, to text: String) {
         change(range, to: text, caret: range.location + text.utf16.count)
         scrollToSelection()
+    }
+
+    func type(_ edit: TypedEdit) {
+        if !edit.text.isEmpty || edit.range.length > 0 { insert(edit.text, at: edit.range) }
+        selectedRange = edit.selection
+    }
+
+    /// Types a character from the bar above the keyboard, as if it were from the keyboard.
+    private func typeCharacter(_ character: String) {
+        if coordinator?.textView(self, shouldChangeTextIn: selectedRange, replacementText: character) != false { insertText(character) }
     }
 
     func insert(_ text: String, at range: NSRange) { change(range, to: text, caret: range.location + text.utf16.count) }
@@ -395,17 +419,20 @@ final class EditorUITextView: UITextView, EditorTextView {
         gutter.setNeedsDisplay()
     }
 
-    #if !os(visionOS)
+    #if os(visionOS)
+    func suggestionsChanged() {}
+    #else
     /// The characters JSON needs most, which the onscreen keyboard keeps on other pages.
+    private static let characters = ["{", "}", "[", "]", "\"", ":", ","]
+
     private lazy var keyBar: KeyBar = {
         let bar = UIToolbar(frame: CGRect(x: 0, y: 0, width: 320, height: 48))
-        let items = ["{", "}", "[", "]", "\"", ":", ","].map { character in
+        bar.items = Self.characters.map { character in
             // Images share one piece of glass, and titles don't.
-            let item = UIBarButtonItem(primaryAction: UIAction(image: Self.glyph(character)) { [weak self] _ in self?.insertText(character) })
+            let item = UIBarButtonItem(primaryAction: UIAction(image: Self.glyph(character)) { [weak self] _ in self?.typeCharacter(character) })
             item.accessibilityLabel = character
             return item
         }
-        bar.items = items
         return KeyBar(toolbar: bar)
     }()
 
@@ -418,9 +445,37 @@ final class EditorUITextView: UITextView, EditorTextView {
         }.withRenderingMode(.alwaysTemplate)
     }
 
+    private var isPhone: Bool { traitCollection.userInterfaceIdiom == .phone }
+
     override var inputAccessoryView: UIView? {
-        get { traitCollection.userInterfaceIdiom == .phone ? keyBar : nil }
+        get { isPhone ? keyBar : nil }
         set {}
+    }
+
+    /// On iPhone they take the place of the characters above the keyboard, with the characters after them.
+    /// On iPad they go in the keyboard's own bar.
+    func suggestionsChanged() {
+        let suggestions = model?.suggestions
+        if isPhone {
+            keyBar.show(
+                suggestions.map { suggestions in
+                    SuggestionRow(suggestions: suggestions, characters: Self.characters) { [weak self] in
+                        self?.typeCharacter($0)
+                    } onTake: { [weak self] in
+                        self?.model?.takeSuggestion($0)
+                    }
+                })
+            return
+        }
+        let items = (suggestions?.items.prefix(5) ?? []).map { suggestion in
+            let item = UIBarButtonItem(
+                title: suggestion.label.count > 24 ? suggestion.label.prefix(24) + "…" : suggestion.label,
+                primaryAction: UIAction { [weak self] _ in self?.model?.takeSuggestion(suggestion) })
+            item.title = suggestion.label.count > 24 ? suggestion.label.prefix(24) + "…" : suggestion.label
+            item.accessibilityLabel = suggestion.accessibilityText
+            return item
+        }
+        inputAssistantItem.trailingBarButtonGroups = items.isEmpty ? [] : [UIBarButtonItemGroup(barButtonItems: items, representativeItem: nil)]
     }
     #endif
 }
@@ -429,8 +484,12 @@ final class EditorUITextView: UITextView, EditorTextView {
 /// Holds a toolbar just above the keyboard, which would otherwise touch it.
 private final class KeyBar: UIView {
     private static let gap: CGFloat = 8
+    private static let margin: CGFloat = 20
+    private let toolbar: UIToolbar
+    private var row: UIHostingController<AnyView>?
 
     init(toolbar: UIToolbar) {
+        self.toolbar = toolbar
         toolbar.sizeToFit()
         super.init(frame: CGRect(x: 0, y: 0, width: toolbar.frame.width, height: toolbar.frame.height + Self.gap))
         autoresizingMask = .flexibleWidth
@@ -440,6 +499,29 @@ private final class KeyBar: UIView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Shows a row in place of the toolbar, or the toolbar again.
+    func show(_ content: SuggestionRow?) {
+        toolbar.isHidden = content != nil
+        guard let content else {
+            row?.view.isHidden = true
+            return
+        }
+        // The same glass as the toolbar's.
+        let view = AnyView(content.frame(height: 48).glassEffect(.regular.interactive(), in: .capsule))
+        if let row {
+            row.rootView = view
+            row.view.isHidden = false
+            return
+        }
+        let row = UIHostingController(rootView: view)
+        row.view.backgroundColor = .clear
+        row.safeAreaRegions = []
+        row.view.frame = CGRect(x: Self.margin, y: 0, width: bounds.width - Self.margin * 2, height: 48)
+        row.view.autoresizingMask = .flexibleWidth
+        addSubview(row.view)
+        self.row = row
+    }
 
     /// Lets touches in the gap reach the text behind it.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

@@ -142,13 +142,14 @@ struct ProblemTranslator {
         let isStandard = schema == nil || error.absoluteKeywordLocation?.host() == "json-schema.org"
         return Problem.Rule(
             keyword: error.keyword == "boolean" ? error.keywordLocation.jsonPointerString.split(separator: "/").last.map(String.init) ?? "" : error.keyword,
-            pointer: fragment ?? error.keywordLocation.jsonPointerString, isStandard: isStandard)
+            pointer: fragment ?? error.keywordLocation.jsonPointerString,
+            resource: isStandard ? error.absoluteKeywordLocation.map { String($0.absoluteString.prefix { $0 != "#" }) } : nil, isStandard: isStandard)
     }
 
     /// The value the failed keyword has in its schema.
     private func ruleValue(_ error: ValidationError) -> (tree: JSONTree, node: JSONTree.Node)? {
         let rule = rule(of: error)
-        guard let tree = rule.isStandard ? StandardSchemas.tree(for: error.absoluteKeywordLocation) : schema,
+        guard let tree = rule.isStandard ? StandardSchema.tree(for: error.absoluteKeywordLocation) : schema,
             let node = tree.node(atPointer: rule.pointer)
         else { return nil }
         return (tree, node)
@@ -307,21 +308,4 @@ private struct PathResolver {
         }
         return members[node]?[JSONKey(token)]
     }
-}
-
-/// Draft 2020-12's own schemas, which swift-json-schema includes, to quote the rules in them.
-enum StandardSchemas {
-    static func tree(for location: URL?) -> JSONTree? {
-        guard let location else { return nil }
-        return trees[location.lastPathComponent]
-    }
-
-    private static let trees: [String: JSONTree] = {
-        let urls = Bundle.jsonSchemaResources.urls(forResourcesWithExtension: "json", subdirectory: nil) ?? []
-        return Dictionary(
-            urls.compactMap { url in
-                (try? Data(contentsOf: url)).flatMap { try? JSONTree.parse(SourceText(utf8: [UInt8]($0))) }
-                    .map { (url.deletingPathExtension().lastPathComponent, $0) }
-            }, uniquingKeysWith: { first, _ in first })
-    }()
 }

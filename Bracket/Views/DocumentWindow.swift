@@ -326,6 +326,7 @@ private struct DocumentContent: View {
             CodeEditor(model: session.editor, showsLineNumbers: !isCompact)
             #endif
         }
+        .modifier(SuggestionOverlay(model: session.editor))
     }
 }
 

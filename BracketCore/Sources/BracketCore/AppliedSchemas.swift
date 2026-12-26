@@ -118,6 +118,37 @@ extension SchemaDocument {
         return current
     }
 
+    /// The schemas for the object at `path`, given what's already in it. Choices that its values rule out,
+    /// such as the one for another `kind`, are left out.
+    func fitting(_ siblings: [TypingContext.Sibling], at path: JSONPath) -> [Node] {
+        let starts = path.components.last.map { last in applying(at: path.parent).possible.flatMap { step(last, from: $0) } } ?? [JSONTree.root]
+        return walk(starts) { group, _ in
+            let fitting = group.filter { !rulesOut($0, siblings) }
+            return fitting.isEmpty ? group : fitting
+        }
+    }
+
+    /// The schemas for a value of an object whose schemas are known.
+    func values(_ component: JSONPath.Component, of schemas: [Node]) -> [Node] {
+        walk(schemas.flatMap { step(component, from: $0) }) { group, _ in group }
+    }
+
+    private func rulesOut(_ schema: Node, _ siblings: [TypingContext.Sibling]) -> Bool {
+        facets(of: schema).contains { facet in
+            guard let properties = keyword("properties", in: facet) else { return false }
+            return siblings.contains { sibling in
+                guard let literal = sibling.literal, let property = tree.child(properties, key: sibling.key) else { return false }
+                if let value = self.facet("const", of: property) { return !isSame(value, literal) }
+                guard let values = self.facet("enum", of: property), tree.kind(values) == .array else { return false }
+                return !tree.children(values).contains { isSame($0, literal) }
+            }
+        }
+    }
+
+    private func isSame(_ value: Node, _ literal: String) -> Bool {
+        tree.string(value).map { literal.hasPrefix("\"") && $0 == JSONText.contents(ofLiteral: literal) } ?? (tree.text(value) == literal)
+    }
+
     /// Those with something to say about a value, with the ones that describe it first.
     public func described(_ applying: ApplyingSchemas) -> [Node] {
         let described = applying.possible.filter { keyword("description", in: $0) != nil || keyword("title", in: $0) != nil }

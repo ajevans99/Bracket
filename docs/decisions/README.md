@@ -14,3 +14,4 @@ and what follows. When a decision changes, add a record that replaces it.
 | [0007](0007-colors-and-meaning.md) | Red is for problems, color follows meaning, and a theme is a JSON file |
 | [0008](0008-annotations.md) | Ask the validator which of a schema’s choices apply to a value |
 | [0009](0009-documents-and-their-schemas.md) | One record per document, and find its schema again wherever it went |
+| [0010](0010-typing-and-fixes.md) | Suggest and fix from the schema, with everything decided in the engine |

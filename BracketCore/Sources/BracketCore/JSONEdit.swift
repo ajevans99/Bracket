@@ -38,16 +38,25 @@ extension JSONTree {
 
     /// Adds a value at the end of a container, laid out like the values already there.
     public func appending(_ json: String, key: String? = nil, to container: Node, indent: JSONFormatter.Indent = .twoSpaces) -> TextEdit {
-        let member = (key.map { JSONText.quoted($0) + ": " } ?? "") + json
+        appending(texts: [(key.map { JSONText.quoted($0) + ": " } ?? "") + json], to: container, indent: indent)
+    }
+
+    /// Adds keys and their values at the end of an object, laid out like the ones already there.
+    func appending(_ members: [(key: String, json: String)], to object: Node, indent: JSONFormatter.Indent) -> TextEdit {
+        appending(texts: members.map { JSONText.quoted($0.key) + ": " + $0.json }, to: object, indent: indent)
+    }
+
+    private func appending(texts: [String], to container: Node, indent: JSONFormatter.Indent) -> TextEdit {
         let range = range(container)
         if let last = lastChild(container) {
             let end = self.range(last).upperBound
-            return TextEdit(range: end..<end, replacement: "," + separator(in: container) + member)
+            let separator = "," + separator(in: container)
+            return TextEdit(range: end..<end, replacement: texts.map { separator + $0 }.joined())
         }
         let outer = lineIndent(at: range.lowerBound)
         let newline = source.lineEnding
-        return TextEdit(
-            range: range.lowerBound + 1..<range.upperBound - 1, replacement: newline + outer + indent.text + member + newline + outer)
+        let line = newline + outer + indent.text
+        return TextEdit(range: range.lowerBound + 1..<range.upperBound - 1, replacement: line + texts.joined(separator: "," + line) + newline + outer)
     }
 
     /// Adds a copy of a value after it. A key gets a number so it doesn't repeat. `nil` for the root.

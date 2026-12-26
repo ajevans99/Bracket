@@ -7,14 +7,23 @@ nonisolated enum Preferences {
     /// Whether `format` in a schema is enforced; on unless turned off.
     static let checksFormatsKey = "ChecksFormats"
 
+    static let closesPairsKey = "ClosesPairs"
+    static let suggestsWhileTypingKey = "SuggestsWhileTyping"
+
+    /// Whether typing a bracket or quotation mark adds the closing one.
+    static var closesPairs: Bool { isOn(closesPairsKey) }
+
+    static var suggestsWhileTyping: Bool { isOn(suggestsWhileTypingKey) }
+
     static var indent: JSONFormatter.Indent {
         UserDefaults.standard.string(forKey: indentKey).flatMap(JSONFormatter.Indent.init) ?? .twoSpaces
     }
 
     /// Read with `bool(forKey:)`, which also understands a launch argument's "NO".
-    static var checksFormats: Bool {
-        UserDefaults.standard.object(forKey: checksFormatsKey) == nil || UserDefaults.standard.bool(forKey: checksFormatsKey)
-    }
+    static var checksFormats: Bool { isOn(checksFormatsKey) }
+
+    /// On unless turned off.
+    private static func isOn(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) == nil || UserDefaults.standard.bool(forKey: key) }
 }
 
 extension JSONFormatter.Indent {
@@ -41,6 +50,8 @@ nonisolated enum Limits {
     static let editorLine = 50_000
     /// The longest line it colors, in characters. Each change to a line colors it again.
     static let coloredLine = 5_000
+    /// The most text that's read to suggest what to type, in UTF-16 units. It's read for each key.
+    static let suggestions = 2_000_000
     /// The biggest document validated without being asked.
     static let automaticValidation = 5_000_000
     /// Bytes that take a moment to validate, about 0.1 seconds.

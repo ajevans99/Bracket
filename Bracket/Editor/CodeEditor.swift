@@ -70,18 +70,37 @@ struct CodeEditor: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard let editor = self.textView, let text = textView.textStorage?.mutableString else { return false }
+            let isSuggesting = model.isSuggesting
+            let isList = isSuggesting && !editor.isCompleting
+            // The rest of a word ahead of the insertion point can be more than someone means to type, so Return
+            // leaves it. In quotation marks there's nothing else for Return to do.
+            let takesReturn = isList || isSuggesting && model.suggestions?.context.isInQuotes == true
             switch selector {
+            case #selector(NSResponder.moveDown(_:)) where isList: model.moveSuggestion(by: 1)
+            case #selector(NSResponder.moveUp(_:)) where isList: model.moveSuggestion(by: -1)
+            case #selector(NSResponder.insertTab(_:)) where isSuggesting, #selector(NSResponder.insertNewline(_:)) where takesReturn: model.takeSuggestion()
+            case #selector(NSResponder.cancelOperation(_:)) where isSuggesting, #selector(NSTextView.complete(_:)) where isSuggesting:
+                model.dismissSuggestions()
+            // Escape, and Control-Space with it, ask for suggestions as they do elsewhere on the Mac.
+            case #selector(NSTextView.complete(_:)), #selector(NSResponder.cancelOperation(_:)):
+                guard textView.isEditable else { return false }
+                model.suggest(isTyping: true, isRequested: true)
             case #selector(NSResponder.insertNewline(_:)):
-                let range = textView.selectedRange()
-                let (text, back) = EditorIndent.newline(in: textView.string as NSString, at: range, unit: Preferences.indent.text)
-                textView.insertText(text, replacementRange: range)
-                if back > 0 { textView.setSelectedRange(NSRange(location: textView.selectedRange().location - back, length: 0)) }
-                return true
+                editor.type(JSONTyping.newline(in: text, at: textView.selectedRange(), unit: Preferences.indent.text))
+                model.suggest(isTyping: true)
+            case #selector(NSResponder.deleteBackward(_:)):
+                if Preferences.closesPairs, let edit = JSONTyping.deletingBackward(in: text, at: textView.selectedRange()) {
+                    editor.type(edit)
+                } else {
+                    textView.deleteBackward(nil)
+                }
+                model.suggest(isTyping: true)
             case #selector(NSResponder.insertTab(_:)):
                 textView.insertText(Preferences.indent.text, replacementRange: textView.selectedRange())
-                return true
             default: return false
             }
+            return true
         }
     }
 }
@@ -174,7 +193,10 @@ final class EditorContainer: NSView {
     @objc private func scrolled() {
         let visible = scrollView.contentView.documentVisibleRect
         let frame = NSRect(x: 0, y: visible.minY, width: textView.gutterWidth, height: visible.height)
-        if gutter.frame.origin != frame.origin { textView.popover.close() }
+        if gutter.frame.origin != frame.origin {
+            textView.popover.close()
+            if model.isSuggesting { textView.suggestionsChanged() }
+        }
         gutter.frame = frame
         gutter.needsDisplay = true
     }
@@ -227,7 +249,8 @@ final class EditorNSTextView: NSTextView, EditorTextView {
     weak var container: EditorContainer?
     weak var coordinator: CodeEditor.Coordinator?
     var gutterWidth: CGFloat = 0
-    private(set) lazy var popover = MarkPopover(view: self)
+    private(set) lazy var popover = MarkPopover(
+        view: self, fixes: { [weak self] in self?.model?.fixes(for: $0) ?? [] }, apply: { [weak self] in self?.model?.source?.apply($0) })
 
     override var textContainerOrigin: NSPoint { NSPoint(x: gutterWidth, y: textContainerInset.height) }
 
@@ -286,6 +309,109 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         restyle([NSRange(location: 0, length: textStorage.length)])
     }
 
+    // MARK: Typing
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        // Several characters at once are pasted or already worked out.
+        guard let typed = string as? String, typed.count == 1, !hasMarkedText(), let storage = textStorage else {
+            super.insertText(string, replacementRange: replacementRange)
+            return
+        }
+        let range = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
+        if Preferences.closesPairs, let edit = JSONTyping.typing(typed, in: storage.mutableString, at: range) {
+            type(edit)
+        } else {
+            super.insertText(string, replacementRange: replacementRange)
+        }
+        model?.suggest(isTyping: true)
+    }
+
+    func type(_ edit: TypedEdit) {
+        if edit.text.utf16.count > 4 {
+            // A suggestion is a step of its own for Undo, and typing isn't.
+            replace(edit.range, with: edit.text, name: String(localized: "Typing"))
+        } else if !edit.text.isEmpty || edit.range.length > 0 {
+            super.insertText(edit.text, replacementRange: edit.range)
+        }
+        setSelectedRange(edit.selection)
+    }
+
+    // MARK: Suggestions
+
+    private lazy var panel = model.map { SuggestionPanel(model: $0) }
+    private lazy var completion: NSTextField = {
+        let label = NSTextField(labelWithString: "")
+        label.isHidden = true
+        label.setAccessibilityElement(false)
+        label.maximumNumberOfLines = 1
+        label.lineBreakMode = .byClipping
+        addSubview(label)
+        return label
+    }()
+    /// What ``completion`` stands in for, which is drawn as part of it.
+    private var covered: NSTextRange?
+    /// Whether the only suggestion is shown as the rest of what's being typed, rather than in a list.
+    private(set) var isCompleting = false
+
+    func suggestionsChanged() {
+        hideCompletion()
+        guard let model, model.isSuggesting, let suggestions = model.suggestions, let window, window.isKeyWindow, window.firstResponder === self else {
+            panel?.hide()
+            return
+        }
+        // Text that was just put in has no place until it's laid out.
+        textLayoutManager?.textViewportLayoutController.layoutViewport()
+        if let rest = suggestions.completion, showCompletion(rest) {
+            panel?.hide()
+            return
+        }
+        // Under where the word starts, so the list stays put while it's typed.
+        let start = NSRange(location: model.selectedRange.location - (suggestions.context.typed as NSString).length, length: 0)
+        let place = firstRect(forCharacterRange: start.location >= 0 ? start : model.selectedRange, actualRange: nil)
+        if place.height > 0 { panel?.show(at: place, in: window) } else { panel?.hide() }
+    }
+
+    /// Shows the rest of a word ahead of the insertion point. What follows on the line moves over for it, so
+    /// that only works in front of closing marks.
+    private func showCompletion(_ rest: String) -> Bool {
+        guard let storage = textStorage, let layoutManager = textLayoutManager, let content = layoutManager.textContentManager else { return false }
+        let caret = selectedRange().location
+        let text = storage.mutableString
+        var end = 0
+        var contentsEnd = 0
+        text.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: caret, length: 0))
+        let after = NSRange(location: caret, length: contentsEnd - caret)
+        guard after.length <= 12, text.substring(with: after).allSatisfy({ "\"}],: ".contains($0) }),
+            let start = content.location(content.documentRange.location, offsetBy: caret), let finish = content.location(start, offsetBy: after.length),
+            let covered = NSTextRange(location: start, end: finish), let window
+        else { return false }
+        let screen = firstRect(forCharacterRange: NSRange(location: caret, length: 0), actualRange: nil)
+        let place = convert(window.convertFromScreen(screen), from: nil)
+        let label = NSMutableAttributedString(string: rest, attributes: [.font: CodeEditor.font, .foregroundColor: NSColor.tertiaryLabelColor])
+        label.append(
+            NSAttributedString(string: text.substring(with: after), attributes: [.font: CodeEditor.font, .foregroundColor: NSColor.secondaryLabelColor]))
+        // One that would go past the edge goes in the list.
+        guard place.minX + label.size().width < bounds.maxX - 8 else { return false }
+        completion.attributedStringValue = label
+        completion.sizeToFit()
+        // A label has a little space before its text.
+        completion.frame.origin = NSPoint(x: place.minX - 2, y: place.midY - completion.frame.height / 2)
+        completion.isHidden = false
+        if !covered.isEmpty { layoutManager.addRenderingAttribute(.foregroundColor, value: NSColor.clear, for: covered) }
+        self.covered = covered
+        isCompleting = true
+        return true
+    }
+
+    private func hideCompletion() {
+        guard isCompleting else { return }
+        isCompleting = false
+        completion.isHidden = true
+        // The text can have changed since, so from everywhere.
+        if let layoutManager = textLayoutManager { layoutManager.removeRenderingAttribute(.foregroundColor, for: layoutManager.documentRange) }
+        covered = nil
+    }
+
     // MARK: Problems under the pointer
 
     override func updateTrackingAreas() {
@@ -334,12 +460,16 @@ final class EditorNSTextView: NSTextView, EditorTextView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { popover.close() }
+        if window == nil {
+            popover.close()
+            model?.dismissSuggestions()
+        }
     }
 
     /// ⌘-click opens a link, like in other editors.
     override func mouseDown(with event: NSEvent) {
         popover.close()
+        model?.dismissSuggestions()
         if event.modifierFlags.contains(.command), let url = link(at: event) {
             Platform.open(url)
         } else {
@@ -379,6 +509,7 @@ final class EditorNSTextView: NSTextView, EditorTextView {
 
     override func resignFirstResponder() -> Bool {
         model?.isFocused = false
+        model?.dismissSuggestions()
         container?.gutter.needsDisplay = true
         return super.resignFirstResponder()
     }

@@ -1,16 +1,33 @@
+import BracketCore
 import SwiftUI
 
-/// What's wrong at a place in the text.
+/// What's wrong at a place in the text, and what would fix it.
 struct MarkList: View {
     var marks: [EditorMark]
+    var fixes: (EditorMark) -> [Fix] = { _ in [] }
+    var onFix: (Fix) -> Void = { _ in }
     private static let limit = 5
+    #if os(macOS)
+    private static let fixSpacing: CGFloat = 5
+    #else
+    // Far enough apart to tap.
+    private static let fixSpacing: CGFloat = 13
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(marks.prefix(Self.limit).enumerated()), id: \.offset) { _, mark in
                 Label {
-                    Text(mark.message)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: Self.fixSpacing) {
+                        Text(mark.message)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(fixes(mark)) { fix in
+                            Button(fix.title) { onFix(fix) }
+                                .linkButtonStyle()
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
                 } icon: {
                     Image(systemName: mark.severity == .error ? "exclamationmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(Color(JSONPalette.color(for: mark.severity)))
@@ -48,7 +65,23 @@ final class MarkPopover: NSObject {
     private weak var controller: UIViewController?
     #endif
 
-    init(view: PlatformView) { self.view = view }
+    private let fixes: (EditorMark) -> [Fix]
+    private let apply: (Fix) -> Void
+
+    init(view: PlatformView, fixes: @escaping (EditorMark) -> [Fix], apply: @escaping (Fix) -> Void) {
+        self.view = view
+        self.fixes = fixes
+        self.apply = apply
+    }
+
+    private func list(_ target: Target) -> some View {
+        MarkList(marks: target.marks, fixes: fixes) { [weak self] fix in
+            self?.close()
+            self?.apply(fix)
+        }
+        // The pointer can move to the popover to choose a fix.
+        .onHover { [weak self] isOver in self?.point(at: isOver ? target : nil) }
+    }
 
     /// The pointer is over a target, or none. It has to rest there, and can cross a gap on the way back.
     func point(at target: Target?) {
@@ -57,7 +90,7 @@ final class MarkPopover: NSObject {
         waiting?.cancel()
         guard target != shown else { return }
         waiting = Task {
-            guard (try? await Task.sleep(for: target == nil ? .milliseconds(150) : .milliseconds(350))) != nil else { return }
+            guard (try? await Task.sleep(for: target == nil ? .milliseconds(300) : .milliseconds(350))) != nil else { return }
             show(target)
         }
     }
@@ -87,7 +120,7 @@ final class MarkPopover: NSObject {
 
     #if os(macOS)
     private func present(_ target: Target, from view: NSView) {
-        let hosting = NSHostingController(rootView: MarkList(marks: target.marks))
+        let hosting = NSHostingController(rootView: list(target))
         hosting.sizingOptions = []
         let popover = NSPopover()
         popover.contentViewController = hosting
@@ -109,7 +142,7 @@ final class MarkPopover: NSObject {
         let presenter = sequence(first: view as UIResponder, next: \.next).lazy.compactMap { $0 as? UIViewController }.first
         // Under the inspector's sheet nothing else can be presented, and the inspector says the same.
         guard let presenter, sequence(first: presenter, next: \.parent).allSatisfy({ $0.presentedViewController == nil }) else { return }
-        let hosting = UIHostingController(rootView: MarkList(marks: target.marks))
+        let hosting = UIHostingController(rootView: list(target))
         hosting.modalPresentationStyle = .popover
         hosting.preferredContentSize = hosting.sizeThatFits(in: Self.maximumSize)
         guard let popover = hosting.popoverPresentationController else { return }

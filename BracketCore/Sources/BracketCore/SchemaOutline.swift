@@ -214,7 +214,7 @@ extension SchemaDocument {
         tree.string(node).map { "“\($0)”" } ?? (tree.kind(node).isContainer ? JSONFormatter(style: .minified).string(tree, node: node) : tree.text(node))
     }
 
-    private func kinds(of schema: Node) -> [JSONKind] {
+    func kinds(of schema: Node) -> [JSONKind] {
         guard let type = facet("type", of: schema) else {
             return facet("properties", of: schema) != nil ? [.object] : facet("items", of: schema) != nil ? [.array] : []
         }

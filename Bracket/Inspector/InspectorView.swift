@@ -385,6 +385,10 @@ private struct IssueSection: View {
                     }
                 }
             }
+            ForEach(session.fixes(for: issue)) { fix in
+                Button(fix.title) { session.apply(fix) }
+                    .linkButtonStyle()
+            }
             if let rule = issue.problem?.rule, !rule.isStandard, let text = ruleText(rule) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Rule")

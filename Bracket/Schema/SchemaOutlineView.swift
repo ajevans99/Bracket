@@ -33,6 +33,7 @@ struct AttachedSchemaView: View {
             CodeEditor(model: editor, showsLineNumbers: !isCompact, isEditable: !schema.isReadOnly, ownUndoManager: schema.undoManager)
             #endif
         }
+        .modifier(SuggestionOverlay(model: editor))
     }
 
     @ViewBuilder private var content: some View {

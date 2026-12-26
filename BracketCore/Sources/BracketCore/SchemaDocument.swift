@@ -58,6 +58,8 @@ public struct SchemaDocument: Sendable {
     public let loopingReference: Node?
 
     private let targets: [Node: Node]
+    /// The schemas with an `$id`, by the address it gives them.
+    private let resources: [String: Node]
     /// Keywords whose value is a schema.
     static let schemaKeywords = [
         "additionalProperties", "unevaluatedProperties", "items", "additionalItems", "unevaluatedItems", "contains", "propertyNames", "not", "if", "then",
@@ -77,6 +79,7 @@ public struct SchemaDocument: Sendable {
         index.build()
         schemas = index.schemas.sorted()
         targets = index.targets
+        resources = index.resources
         unresolvedReferences = index.unresolved.sorted()
         loopingReference = index.findLoop()
     }
@@ -126,6 +129,17 @@ public struct SchemaDocument: Sendable {
     public var title: String? { keyword("title", in: JSONTree.root).flatMap(tree.string) }
 
     func keyword(_ name: String, in schema: Node) -> Node? { tree.child(schema, key: name) }
+
+    /// The place a pointer leads to from the schema with an `$id`, or from the top.
+    func node(atPointer pointer: String, in resource: String?) -> Node? {
+        guard let resource else { return tree.node(atPointer: pointer) }
+        guard var node = resources[resource] else { return nil }
+        for token in JSONPath.tokens(ofPointer: pointer) {
+            guard let child = tree.child(node, token: token) else { return nil }
+            node = child
+        }
+        return node
+    }
 
     /// Where a schema's `$ref` leads, if it has one that resolves.
     public func target(of schema: Node) -> Node? { targets[schema] }
@@ -237,8 +251,10 @@ public struct SchemaDocument: Sendable {
         var targets: [Node: Node] = [:]
         var unresolved: [Node] = []
 
+        /// Schemas whose references haven't been followed yet.
+        private var pending: [Node] = []
         private var bases: [Node: URL] = [:]
-        private var resources: [String: Node] = [:]
+        private(set) var resources: [String: Node] = [:]
         private var anchors: [String: Node] = [:]
         private var dynamicAnchors: [String: [Node]] = [:]
         private var dynamicTargets: [Node: [Node]] = [:]
@@ -249,7 +265,8 @@ public struct SchemaDocument: Sendable {
         mutating func build() {
             resources[Self.documentURL.absoluteString] = JSONTree.root
             visit(JSONTree.root, base: Self.documentURL)
-            for schema in schemas.sorted() { resolveReferences(of: schema) }
+            pending = schemas.sorted()
+            while let schema = pending.popLast() { resolveReferences(of: schema) }
         }
 
         private mutating func visit(_ start: Node, base: URL) {
@@ -275,12 +292,14 @@ public struct SchemaDocument: Sendable {
             guard let base = bases[schema] else { return }
             for key in ["$ref", "$dynamicRef"] {
                 guard let node = tree.child(schema, key: key), let reference = tree.string(node) else { continue }
-                if let target = resolve(reference, base: base) {
+                if var target = resolve(reference, base: base) {
+                    if key == "$dynamicRef" { target = outermost(target, reference) }
                     if key == "$ref" || targets[schema] == nil { targets[schema] = target }
-                    // A reference can lead to a place no keyword does.
+                    // A reference can lead to a place no keyword does, with more references in it.
                     if !schemas.contains(target), tree.kind(target) == .object || tree.kind(target) == .boolean {
+                        let known = schemas
                         visit(target, base: base)
-                        resolveReferences(of: target)
+                        pending.append(contentsOf: schemas.subtracting(known))
                     }
                 } else if URL(string: reference, relativeTo: base)?.absoluteString.hasPrefix(SchemaDocument.metaschemaURI) != true {
                     unresolved.append(node)
@@ -289,6 +308,16 @@ public struct SchemaDocument: Sendable {
                     dynamicTargets[schema] = dynamicAnchors[String(name)] ?? []
                 }
             }
+        }
+
+        /// Where a dynamic reference leads. It goes to the outermost schema with the anchor, and validating
+        /// always starts at the top.
+        private func outermost(_ target: Node, _ reference: String) -> Node {
+            guard let name = reference.split(separator: "#").last.map(String.init),
+                tree.child(target, key: "$dynamicAnchor").flatMap(tree.string) == name,
+                tree.child(JSONTree.root, key: "$dynamicAnchor").flatMap(tree.string) == name
+            else { return target }
+            return JSONTree.root
         }
 
         private func resolve(_ reference: String, base: URL) -> Node? {

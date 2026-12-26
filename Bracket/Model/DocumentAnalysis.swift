@@ -68,4 +68,6 @@ nonisolated struct Issue: Identifiable, Hashable, Sendable {
     var range: Range<Int>
     var node: JSONTree.Node?
     var problem: Problem?
+    /// How to fix a mistake in the JSON itself.
+    var fix: Fix?
 }

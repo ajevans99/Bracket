@@ -144,6 +144,17 @@ struct SchemaCheckTests {
         #expect(try await validate("null", with: text).isEmpty)
     }
 
+    @Test("References go on being followed from places no keyword leads to")
+    func followsReferencesAnywhere() throws {
+        let document = try schema(
+            ##"{"properties": {"a": {"$ref": "#/components/n"}}, "components": {"n": {"properties": {"b": {"$ref": "#/components/m"}}}, "m": {"properties": {"c": {}}}}}"##
+        )
+        #expect(document.schemas(describing: JSONPath([.key("a"), .key("b"), .key("c")])).isEmpty)
+        #expect(
+            document.applying(at: JSONPath([.key("a"), .key("b"), .key("c")])).possible.map { document.tree.path($0).pointer } == ["/components/m/properties/c"]
+        )
+    }
+
     @Test func allowsSchemasThatReferToThemselves() async throws {
         let tree = ##"{"type": "object", "properties": {"next": {"$ref": "#"}}, "$defs": {"x": {"$ref": "#"}}}"##
         #expect(try schema(tree).loopingReference == nil)

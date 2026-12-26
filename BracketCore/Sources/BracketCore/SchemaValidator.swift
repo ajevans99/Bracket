@@ -10,6 +10,8 @@ public struct Problem: Sendable, Identifiable, Hashable {
         public var keyword: String
         /// A JSON Pointer to the keyword in the schema.
         public var pointer: String
+        /// The schema that the pointer starts from, by its `$id`, when that isn't the document's.
+        public var resource: String?
         /// Whether the rule is part of JSON Schema itself rather than someone's schema.
         public var isStandard: Bool
     }

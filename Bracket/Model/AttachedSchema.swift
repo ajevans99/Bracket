@@ -291,6 +291,10 @@ final class AttachedSchema: Identifiable {
         } else {
             let editor = EditorModel(text: text.string)
             editor.onChange = { [weak self] in self?.textChanged() }
+            editor.source = EditorSource(
+                schema: { [weak self] in self?.document?.dialect.isSupported == false || self?.isReadOnly == true ? nil : .standard },
+                fixes: { [weak self] in self?.fixes(for: $0) ?? [] },
+                apply: { [weak self] in self?.apply($0) })
             self.editor = editor
         }
         analyze(canEdit ? nil : text)
@@ -324,7 +328,7 @@ final class AttachedSchema: Identifiable {
             switch result {
             case .failure(let error):
                 let message = String(localized: "Line \(error.line) of the schema: \(error.message)")
-                editor?.setMarks([EditorMark(range: text.utf16Range(of: error.range), severity: .error, message: error.message)])
+                editor?.setMarks([EditorMark(range: text.utf16Range(of: error.range), severity: .error, message: error.message, fix: error.fix)])
                 syntaxError = message
                 if document == nil { state = .failed(message) }
                 return
@@ -345,7 +349,7 @@ final class AttachedSchema: Identifiable {
                 }
                 guard !Task.isCancelled else { return }
                 editor?.setStructure(document.tree)
-                editor?.setMarks(problems.map { EditorMark(range: text.utf16Range(of: $0.range), severity: .error, message: $0.message) })
+                editor?.setMarks(problems.map { EditorMark(range: text.utf16Range(of: $0.range), severity: .error, message: $0.message, problem: $0) })
                 (validator, self.failure, syntaxError) = (prepared, failure, nil)
                 state = .ready(document)
                 keepCopy()
@@ -373,6 +377,16 @@ final class AttachedSchema: Identifiable {
             else { return }
             editor.replace(NSRange(location: 0, length: editor.length), with: formatted.string, name: name)
         }
+    }
+
+    private func fixes(for problem: Problem) -> [Fix] {
+        guard !isReadOnly, let editor, let tree = document?.tree, tree.source == SourceText(editor.text) else { return [] }
+        return Fixer.fixes(for: problem, in: tree, schema: nil, indent: Preferences.indent)
+    }
+
+    private func apply(_ fix: Fix) {
+        guard !isReadOnly, let editor else { return }
+        editor.replace(SourceText(editor.text).utf16Range(of: fix.edit.range), with: fix.edit.replacement, name: String(localized: "Fix"))
     }
 
     // MARK: Saving

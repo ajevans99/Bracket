@@ -60,6 +60,8 @@ final class DocumentSession {
     @ObservationIgnored weak var undoManager: UndoManager?
     /// Counts changes to the text, to tell whether something slow is about an older version.
     @ObservationIgnored private var revision = 0
+    /// Formatting that was asked for before the text was read.
+    @ObservationIgnored private var waitingFormat: (() -> Void)?
 
     // MARK: What's shown
 
@@ -152,6 +154,15 @@ final class DocumentSession {
         mode = LaunchOptions.mode ?? (readerReason == nil ? .text : .tree)
         editor.onChange = { [weak self] in self?.textChanged() }
         editor.onSelectionChange = { [weak self] in self?.caretMoved() }
+        editor.source = EditorSource(
+            schema: { [weak self] in
+                guard let self else { return nil }
+                // While it's being typed it usually isn't valid JSON, and it's still a schema.
+                if let schema = self.analysis.schema ?? (tree == nil ? outline?.schema : nil) { return schema.dialect.isSupported ? .standard : nil }
+                return attached?.document.map(EditorSource.Schema.document)
+            },
+            fixes: { [weak self] in self?.fixes(for: $0) ?? [] },
+            apply: { [weak self] in self?.apply($0) })
         // Attached first, so that nothing is looked for if there's one.
         if contents.analysis != nil {
             attachRememberedSchema()
@@ -328,6 +339,7 @@ final class DocumentSession {
 
     private func textChanged() {
         isCurrent = false
+        waitingFormat = nil
         revision += 1
         // Enough to skip most of a burst of typing, and longer for text that takes longer.
         analyze(delay: .milliseconds(min(60 + editor.length / 20_000, 600)))
@@ -378,6 +390,10 @@ final class DocumentSession {
         updateNotes()
         updateIssues()
         findPlaces()
+        if let format = waitingFormat {
+            waitingFormat = nil
+            format()
+        }
     }
 
     /// A theme's file says it's one, and Bracket has the schema.
@@ -906,7 +922,8 @@ final class DocumentSession {
         if let error = analysis.error {
             issues.append(
                 Issue(
-                    id: 0, severity: .error, message: error.message, place: String(localized: "Line \(error.line), column \(error.column)"), range: error.range)
+                    id: 0, severity: .error, message: error.message, place: String(localized: "Line \(error.line), column \(error.column)"), range: error.range,
+                    fix: error.fix)
             )
         }
         if let tree {
@@ -943,21 +960,52 @@ final class DocumentSession {
         selectedIssue = selected.flatMap { old in issues.first { $0.message == old.message && $0.place == old.place }?.id }
         self.issues = issues
         if !isReadOnlyText {
-            editor.setMarks(issues.map { EditorMark(range: source.utf16Range(of: $0.range), severity: $0.severity, message: $0.message) })
+            editor.setMarks(
+                issues.map { EditorMark(range: source.utf16Range(of: $0.range), severity: $0.severity, message: $0.message, problem: fixable($0), fix: $0.fix) }
+            )
+        }
+    }
+
+    // MARK: Fixes
+
+    /// An issue's problem, if it's with the document's own values. Ones in JSON inside of text are about
+    /// that text instead.
+    private func fixable(_ issue: Issue) -> Problem? { issue.severity == .error ? issue.problem : nil }
+
+    func fixes(for issue: Issue) -> [Fix] { issue.fix.map { [$0] } ?? fixable(issue).map(fixes(for:)) ?? [] }
+
+    private func fixes(for problem: Problem) -> [Fix] {
+        guard canEditTree, let tree else { return [] }
+        return Fixer.fixes(for: problem, in: tree, schema: attached?.document, indent: Preferences.indent)
+    }
+
+    func apply(_ fix: Fix) {
+        let name = String(localized: "Fix")
+        // Without valid JSON there's no tree to change, only the text.
+        if tree == nil, isCurrent, !isReadOnlyText {
+            editor.replace(analysis.source.utf16Range(of: fix.edit.range), with: fix.edit.replacement, name: name)
+        } else {
+            apply(fix.edit, name: name)
         }
     }
 
     // MARK: Changing the document
 
     /// Whether there's something showing to format.
-    var canFormat: Bool { subject == .schema ? schemaMode == .text && attached?.canFormat == true : tree != nil }
+    var canFormat: Bool { subject == .schema ? schemaMode == .text && attached?.canFormat == true : tree != nil || !isCurrent }
 
     func format(_ style: JSONFormatter.Style? = nil, sortsKeys: Bool = false, name: String) {
         if subject == .schema {
             attached?.format(style, sortsKeys: sortsKeys, name: name)
             return
         }
-        guard let tree, isCurrent else {
+        guard isCurrent else {
+            // Text that was only just typed or pasted. It's formatted as soon as it's been read.
+            waitingFormat = { [weak self] in self?.format(style, sortsKeys: sortsKeys, name: name) }
+            return
+        }
+        guard let tree else {
+            if let error = analysis.error { notify(String(localized: "Fix line \(error.line) to format this document.")) }
             Platform.beep()
             return
         }

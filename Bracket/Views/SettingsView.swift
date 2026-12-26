@@ -14,6 +14,8 @@ enum AppVersion {
 private struct SettingsSections: View {
     @AppStorage(Preferences.indentKey) private var indent = JSONFormatter.Indent.twoSpaces
     @AppStorage(Preferences.checksFormatsKey) private var checksFormats = true
+    @AppStorage(Preferences.closesPairsKey) private var closesPairs = true
+    @AppStorage(Preferences.suggestsWhileTypingKey) private var suggestsWhileTyping = true
 
     var body: some View {
         Section {
@@ -22,6 +24,12 @@ private struct SettingsSections: View {
             }
         } footer: {
             footer("Format and the Tab key use this.")
+        }
+        Section {
+            Toggle("Close brackets and quotes", isOn: $closesPairs)
+            Toggle("Suggest keys and values", isOn: $suggestsWhileTyping)
+        } footer: {
+            footer("Suggestions come from the document’s schema.")
         }
         Section {
             Toggle("Check formats", isOn: $checksFormats)
