@@ -11,7 +11,10 @@ import UIKit
 struct CodeEditor: UIViewRepresentable {
     var model: EditorModel
     var showsLineNumbers = true
-    @Environment(\.undoManager) private var undoManager
+    var isEditable = true
+    /// For text that isn't the document's. The document's undo manager would mark it as changed.
+    var ownUndoManager: UndoManager?
+    @Environment(\.undoManager) private var documentUndoManager
     @Environment(\.barInsets) private var barInsets
 
     #if os(visionOS)
@@ -20,6 +23,8 @@ struct CodeEditor: UIViewRepresentable {
     private static let baseFont = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
     #endif
     static var font: UIFont { UIFontMetrics(forTextStyle: .body).scaledFont(for: baseFont) }
+
+    private var undoManager: UndoManager? { ownUndoManager ?? documentUndoManager }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
@@ -31,6 +36,7 @@ struct CodeEditor: UIViewRepresentable {
         textView.disablePrivateUndo()
         model.history.undoManager = undoManager
         textView.showsLineNumbers = showsLineNumbers
+        textView.isEditable = isEditable
         textView.autocorrectionType = .no
         textView.autocapitalizationType = .none
         textView.spellCheckingType = .no
@@ -60,6 +66,7 @@ struct CodeEditor: UIViewRepresentable {
     func updateUIView(_ textView: EditorUITextView, context: Context) {
         model.history.undoManager = undoManager
         textView.setBarInsets(barInsets)
+        if textView.isEditable != isEditable { textView.isEditable = isEditable }
         if textView.showsLineNumbers != showsLineNumbers {
             textView.showsLineNumbers = showsLineNumbers
             textView.linesChanged()
@@ -207,8 +214,8 @@ final class EditorUITextView: UITextView, EditorTextView {
         return textRange(from: start, to: end)
     }
 
-    func show(_ range: NSRange, takesFocus: Bool) {
-        selectedRange = range
+    func show(_ range: NSRange, selects: Bool, takesFocus: Bool) {
+        selectedRange = selects ? range : NSRange(location: range.location, length: 0)
         scrollToSelection()
         // Without a hardware keyboard, focus would bring up the onscreen one over the problem list.
         if takesFocus, window != nil, GCKeyboard.coalesced != nil { becomeFirstResponder() }

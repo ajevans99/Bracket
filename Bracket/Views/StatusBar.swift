@@ -63,8 +63,8 @@ struct StatusBar: View {
             } else if let tree = session.tree {
                 Text(tree.count == 1 ? "1 value" : "\(tree.count.formatted()) values")
             }
-            if session.mode == .text, session.subject == .document, !session.isReadOnlyText {
-                Text("Line \(session.editor.line), column \(session.editor.column)")
+            if let editor = session.editorShowing {
+                Text("Line \(editor.line), column \(editor.column)")
             }
         }
         .monospacedDigit()
@@ -126,7 +126,10 @@ private struct StatusLabel: View {
 
     private var status: Status? {
         if let message = session.attached?.message, session.analysis.error == nil {
-            return Status(title: message, symbol: "exclamationmark.triangle.fill", color: Color(JSONPalette.color(for: .warning)))
+            // There isn't room for all of it on iPhone. The schema says what's wrong.
+            return Status(
+                title: isInline ? String(localized: "Schema problem") : message, symbol: "exclamationmark.triangle.fill",
+                color: Color(JSONPalette.color(for: .warning)))
         }
         if session.issueCount > 0 {
             let severity: Issue.Severity = session.issues.contains { $0.severity == .error } ? .error : .warning

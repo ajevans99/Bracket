@@ -41,10 +41,13 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
   the value. The inspector shows the rule it broke, and Show Rule in Schema opens the schema there.
 - **Read a schema as an outline** with its types, descriptions, and requirements. Open a schema by
   itself, or select the attached one in the sidebar.
+- **Edit the attached schema** in its Text view. The document is checked again as you type, and changes
+  are saved to the schema's file. If the file also changed somewhere else, Bracket asks which to keep.
 - **Check a schema** by opening it. Bracket checks it against its own rules, and finds references
   that lead nowhere.
 - **Draft a schema** from a document with JSON > Draft Schema from Document…. It's a starting point:
-  the sample shows what's there, not what's allowed.
+  the sample shows what's there, not what's allowed. Edit it there, then attach it or save it. A draft
+  that isn't saved as a file is kept with its document.
 
 Bracket validates with JSON Schema Draft 2020-12, which it also assumes for a schema that doesn't
 name a version. It shows schemas written for other versions as outlines, and says that it can't

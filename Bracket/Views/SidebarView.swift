@@ -77,7 +77,7 @@ struct SidebarView: View {
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: \.isFileURL) else { return }
-            session.attachSchema(at: url)
+            session.replacingDraft { session.attachSchema(at: url) }
         }
     }
 

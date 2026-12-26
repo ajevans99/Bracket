@@ -72,6 +72,7 @@ struct SessionView: View {
                 detail
                     .toolbar { toolbarContent }
                     .toolbarTitleDisplayMode(.inline)
+                    .windowSubtitle(schemaName)
             }
             #endif
         } else {
@@ -89,6 +90,7 @@ struct SessionView: View {
                 // items attached to the whole split view don't appear there. Without a title of
                 // its own, the bar has none until something lays it out again.
                 .navigationTitle((session.fileName as NSString).deletingPathExtension)
+                .windowSubtitle(schemaName)
                 .toolbar { toolbarContent }
                 // Keeps the document's title at the leading edge, clear of the picker.
                 .toolbarRole(.editor)
@@ -100,6 +102,11 @@ struct SessionView: View {
             #endif
         }
     }
+
+    #if !os(macOS)
+    /// Says when it's the schema that's showing rather than the document.
+    private var schemaName: String { session.subject == .schema ? session.attached?.name ?? "" : "" }
+    #endif
 
     private var detail: some View {
         DocumentContent(session: session, isCompact: isCompact)
@@ -157,10 +164,15 @@ struct SessionView: View {
                 } primaryAction: {
                     session.format(.pretty(Preferences.indent), name: String(localized: "Format"))
                 }
-                .disabled(session.tree == nil || session.subject == .schema)
+                .disabled(!session.canFormat)
                 .help("Lay out the JSON with one value on each line (⌃⇧I)")
             }
             #endif
+        }
+        if isCompact, session.subject == .schema, session.schemaMode == .outline, session.attached?.editor != nil {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Edit", systemImage: "pencil") { session.schemaMode = .text }
+            }
         }
         ToolbarItem(placement: .primaryAction) {
             Button {
@@ -174,7 +186,7 @@ struct SessionView: View {
         ToolbarItem(placement: .primaryAction) {
             DocumentMenu(session: session, isCompact: isCompact)
         }
-        if isCompact, session.editor.isFocused {
+        if isCompact, session.isEditingText {
             #if !os(visionOS)
             ToolbarSpacer(.fixed, placement: .primaryAction)
             #endif
@@ -243,6 +255,8 @@ struct SessionView: View {
 private struct DocumentContent: View {
     var session: DocumentSession
     var isCompact: Bool
+    /// Its editor stays once it's been opened, for the same reasons as the document's.
+    @State private var openedSchema: AttachedSchema.ID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -256,9 +270,14 @@ private struct DocumentContent: View {
                         .allowsHitTesting(showsEditor)
                         .accessibilityHidden(!showsEditor)
                 }
-                if session.subject == .schema {
-                    AttachedSchemaView(session: session)
-                } else {
+                if let schema = session.attached, session.subject == .schema || openedSchema == schema.id {
+                    let isShowing = session.subject == .schema
+                    AttachedSchemaView(session: session, schema: schema, isCompact: isCompact, isShowing: isShowing)
+                        .opacity(isShowing ? 1 : 0)
+                        .allowsHitTesting(isShowing)
+                        .id(schema.id)
+                }
+                if session.subject == .document {
                     switch session.mode {
                     case .text: if session.isReadOnlyText { TextReader(source: session.analysis.source) }
                     case .tree: TreeView(session: session)
@@ -267,6 +286,9 @@ private struct DocumentContent: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: session.subject == .schema ? session.attached?.id : nil) { _, opened in
+            if let opened { openedSchema = opened }
         }
         .background { ContentBackground().ignoresSafeArea() }
         .modifier(DocumentStatus(session: session, isCompact: isCompact))
@@ -387,7 +409,7 @@ private struct SessionModals: ViewModifier {
     var isCompact: Bool
 
     /// Whether a sheet that can ask for a file covers the document.
-    private var isCovered: Bool { session.showsNavigator || (isCompact && session.showsInspector) }
+    private var isCovered: Bool { session.showsNavigator || session.showsDraft || (isCompact && session.showsInspector) }
 
     func body(content: Content) -> some View {
         content
@@ -409,7 +431,7 @@ private struct SessionModals: ViewModifier {
         .onChange(of: session.showsInspector) { _, isShown in
             if isCompact, isShown { Platform.releaseKeyboard() }
         }
-        .onChange(of: session.editor.isFocused) { _, isFocused in
+        .onChange(of: session.isEditingText) { _, isFocused in
             if isCompact, isFocused { session.showsInspector = false }
         }
         // You can use the document behind the inspector, but nothing it shows appears over it.
@@ -420,7 +442,8 @@ private struct SessionModals: ViewModifier {
     }
 }
 
-/// Shows the file picker when the session asks for a file. A view that a sheet covers can't present
+/// Shows the panels the session asks for: to choose a file, to save a draft, and to confirm discarding
+/// one. A view that a sheet covers can't present
 /// one, so each sheet that asks for files has its own.
 struct FileChooser: ViewModifier {
     var session: DocumentSession
@@ -437,6 +460,42 @@ struct FileChooser: ViewModifier {
             }
             .fileDialogMessage(message)
             .fileDialogConfirmationLabel(session.lastFileRequest == .comparison ? Text("Compare") : Text("Attach"))
+            // One view presents only one of these.
+            .background {
+                Color.clear
+                    .fileExporter(
+                        isPresented: isSavingDraft, item: session.attached?.text.map(SchemaFile.init), contentTypes: [.json],
+                        defaultFilename: session.attached?.name
+                    ) { result in
+                        guard case .success(let url) = result else { return }
+                        session.attachSchema(at: url)
+                    }
+                    .fileExporterFilenameLabel("Save As:")
+                    .fileDialogConfirmationLabel("Save")
+            }
+            .confirmationDialog("Discard the draft schema?", isPresented: isAskingAboutDraft, titleVisibility: .visible) {
+                // Once the question is gone, because this shows a panel.
+                Button("Save Draft…") { Task { session.savesDraft = true } }
+                Button("Discard Draft", role: .destructive) { session.discardDraft() }
+            } message: {
+                Text("You changed “\(session.attached?.name ?? "")”, and it isn’t saved as a file.")
+            }
+    }
+
+    private var isSavingDraft: Binding<Bool> {
+        Binding {
+            isActive && session.savesDraft
+        } set: { isShown in
+            if isActive, !isShown { session.savesDraft = false }
+        }
+    }
+
+    private var isAskingAboutDraft: Binding<Bool> {
+        Binding {
+            isActive && session.asksAboutDraft
+        } set: { isShown in
+            if isActive, !isShown { session.asksAboutDraft = false }
+        }
     }
 
     private var isChoosingFile: Binding<Bool> {

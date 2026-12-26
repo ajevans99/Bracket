@@ -20,7 +20,7 @@ struct FormatCommands: View {
             Button("Sort Keys", systemImage: "arrow.up.arrow.down") { session?.format(sortsKeys: true, name: String(localized: "Sort Keys")) }
                 .keyboardShortcut("s", modifiers: [.control, .shift])
         }
-        .disabled(session?.tree == nil)
+        .disabled(session?.canFormat != true)
     }
 }
 
@@ -32,6 +32,9 @@ struct SchemaCommands: View {
         Section {
             Button("Attach Schema…", systemImage: "link") { session?.request(.schema) }
                 .disabled(session == nil || session?.isSchema == true)
+            if let session, session.attached?.isDraft == true {
+                Button("Save Schema…", systemImage: "square.and.arrow.down") { session.savesDraft = true }
+            }
             if session?.attached != nil {
                 Button("Detach Schema", systemImage: "minus.circle") { session?.detachSchema() }
             }
@@ -97,7 +100,7 @@ struct BracketCommands: Commands {
                 #if os(macOS)
             .keyboardShortcut("f")
                 #endif
-                .disabled(session?.tree == nil || session?.mode == .text && session?.isReadOnlyText == false)
+                .disabled(session?.tree == nil || session?.editorShowing != nil)
         }
         CommandGroup(before: .sidebar) {
             Section {
@@ -164,9 +167,9 @@ struct DocumentMenu: View {
                     .pickerStyle(.palette)
             }
             ControlGroup {
-                Button("Undo", systemImage: "arrow.uturn.backward") { undoManager?.undo() }
+                Button("Undo", systemImage: "arrow.uturn.backward") { activeUndoManager?.undo() }
                     .disabled(!canUndo)
-                Button("Redo", systemImage: "arrow.uturn.forward") { undoManager?.redo() }
+                Button("Redo", systemImage: "arrow.uturn.forward") { activeUndoManager?.redo() }
                     .disabled(!canRedo)
             }
             Section {
@@ -199,10 +202,18 @@ struct DocumentMenu: View {
             Label("More", systemImage: "ellipsis")
         }
         .onReceive(Self.undoChanges) { notification in
-            guard let manager = notification.object as? UndoManager, manager === undoManager else { return }
-            canUndo = manager.canUndo
-            canRedo = manager.canRedo
+            guard let manager = notification.object as? UndoManager, manager === activeUndoManager else { return }
+            updateUndo()
         }
+        .onChange(of: activeUndoManager.map(ObjectIdentifier.init)) { updateUndo() }
+    }
+
+    /// The document's, or the attached schema's while its text is showing.
+    private var activeUndoManager: UndoManager? { session.schemaUndoManager ?? undoManager }
+
+    private func updateUndo() {
+        canUndo = activeUndoManager?.canUndo ?? false
+        canRedo = activeUndoManager?.canRedo ?? false
     }
 
     private static let undoChanges = Publishers.MergeMany(

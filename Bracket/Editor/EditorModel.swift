@@ -16,8 +16,10 @@ protocol EditorTextView: AnyObject {
     func load(_ text: String)
     /// Replaces text as one change that Undo reverts.
     func replace(_ range: NSRange, with text: String, name: String)
-    /// Selects text, scrolls to it, and draws attention to it.
-    func show(_ range: NSRange, takesFocus: Bool)
+    /// Scrolls to text and draws attention to it.
+    ///
+    /// - Parameter selects: Whether to select it, or only put the insertion point at its start.
+    func show(_ range: NSRange, selects: Bool, takesFocus: Bool)
     func marksChanged(from old: [EditorMark])
     func startFind()
     #if !os(macOS)
@@ -36,7 +38,7 @@ protocol EditorTextView: AnyObject {
 final class EditorModel {
     @ObservationIgnored private weak var view: (any EditorTextView)?
     @ObservationIgnored private var storedText: String
-    @ObservationIgnored private var pendingShow: NSRange?
+    @ObservationIgnored private var pendingShow: (range: NSRange, selects: Bool)?
     /// Where each line starts, for line numbers and the insertion point's position.
     @ObservationIgnored private(set) var lines: LineIndex
     @ObservationIgnored private(set) var marks: [EditorMark] = []
@@ -100,11 +102,13 @@ final class EditorModel {
         edited(storedText as NSString, range: NSRange(location: range.location, length: length), delta: length - range.length)
     }
 
-    func show(_ range: NSRange) {
+    /// - Parameter selects: Whether to select it. Typing replaces what's selected, so don't for more
+    ///   than someone would mean to replace.
+    func show(_ range: NSRange, selects: Bool = true) {
         let location = min(range.location, length)
         let range = NSRange(location: location, length: min(range.length, length - location))
-        selectedRange = range
-        if let view { view.show(range, takesFocus: true) } else { pendingShow = range }
+        selectedRange = selects ? range : NSRange(location: location, length: 0)
+        if let view { view.show(range, selects: selects, takesFocus: true) } else { pendingShow = (range, selects) }
     }
 
     func setMarks(_ marks: [EditorMark]) {
@@ -125,7 +129,7 @@ final class EditorModel {
         if let pendingShow {
             self.pendingShow = nil
             // Once the view has a size to scroll in.
-            Task { view.show(pendingShow, takesFocus: false) }
+            Task { view.show(pendingShow.range, selects: pendingShow.selects, takesFocus: false) }
         }
     }
 

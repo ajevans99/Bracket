@@ -54,15 +54,20 @@ final class DocumentSession {
     // MARK: What's shown
 
     var mode: Mode { didSet { if mode != oldValue { modeChanged(from: oldValue) } } }
-    var subject = Subject.document
-    /// How the attached schema shows: as an outline, or as text.
-    var schemaMode = Mode.outline
+    var subject = Subject.document { didSet { if subject != oldValue { leaveSchemaText() } } }
+    /// How the attached schema shows: as an outline, or as text to edit.
+    var schemaMode = Mode.outline { didSet { if schemaMode != oldValue { schemaModeChanged() } } }
     var showsInspector = false
     private(set) var showsPalette = false
     /// On iPhone, the sidebar is a sheet.
     var showsNavigator = false
     var showsSettings = false
     var showsDraft = false
+    /// Set to save the attached draft as a file.
+    var savesDraft = false
+    /// Set to ask whether a draft that was edited can be discarded.
+    var asksAboutDraft = false
+    @ObservationIgnored private var draftReplacement: (() -> Void)?
     private(set) var fileRequest: FileRequest?
     /// What the file panel was opened for, kept after it closes because its result comes later.
     private(set) var lastFileRequest = FileRequest.schema
@@ -121,7 +126,7 @@ final class DocumentSession {
         attachRememberedSchema()
         showsInspector = LaunchOptions.showsInspector
         formatsObserver = NotificationCenter.default.addObserver(forName: .checksFormatsChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.attached?.load() }
+            MainActor.assumeIsolated { self?.attached?.revalidate() }
         }
     }
 
@@ -143,6 +148,14 @@ final class DocumentSession {
         return mode == .outline ? outline : nil
     }
     var isShowingOutline: Bool { outlineShowing != nil }
+    /// The text editor that's showing, if one is: the document's, or the attached schema's.
+    var editorShowing: EditorModel? {
+        if subject == .schema { return schemaMode == .text ? attached?.editor : nil }
+        return mode == .text && !isReadOnlyText ? editor : nil
+    }
+    var isEditingText: Bool { editorShowing?.isFocused ?? false }
+    /// The undo manager for what's showing, or `nil` for the document's.
+    var schemaUndoManager: UndoManager? { subject == .schema && editorShowing != nil ? attached?.undoManager : nil }
     /// Whether values can be changed in the tree now.
     var canEditTree: Bool { isCurrent && tree != nil }
 
@@ -172,7 +185,7 @@ final class DocumentSession {
 
     func close() {
         slots.cancelAll()
-        attached?.close()
+        attached?.close(isDetaching: false)
         if let formatsObserver { NotificationCenter.default.removeObserver(formatsObserver) }
         formatsObserver = nil
     }
@@ -188,10 +201,12 @@ final class DocumentSession {
 
     private func fileURLChanged(from old: URL?) {
         guard let fileURL else { return }
-        if attached == nil {
+        if let attached {
+            // Keeps a draft with the document too.
+            attached.documentURL = fileURL
+            if let schema = attached.url { SchemaMemory.remember(schema, for: fileURL) }
+        } else {
             attachRememberedSchema()
-        } else if let schema = attached?.url {
-            SchemaMemory.remember(schema, for: fileURL)
         }
         // A name such as order.schema.json can say it's a schema.
         if treatsAsSchema == nil, isCurrent { analyze(delay: .zero) }
@@ -380,6 +395,10 @@ final class DocumentSession {
     // MARK: Search
 
     func startSearch() {
+        if subject == .schema, let editorShowing {
+            editorShowing.startFind()
+            return
+        }
         subject = .document
         if mode == .text, !isReadOnlyText {
             editor.startFind()
@@ -425,6 +444,15 @@ final class DocumentSession {
     // MARK: Schemas
 
     func request(_ request: FileRequest) {
+        guard request == .schema else {
+            ask(for: request)
+            return
+        }
+        // Before choosing a file, because then there's a sheet to ask from.
+        replacingDraft { [weak self] in self?.ask(for: request) }
+    }
+
+    private func ask(for request: FileRequest) {
         lastFileRequest = request
         fileRequest = request
     }
@@ -439,16 +467,22 @@ final class DocumentSession {
 
     private func attachRememberedSchema() {
         guard let fileURL else { return }
-        if let schema = SchemaMemory.schemaURL(for: fileURL) {
-            use(AttachedSchema(url: schema))
-            return
+        switch SchemaMemory.schema(for: fileURL) {
+        case .file(let url)?: use(AttachedSchema(url: url))
+        case .draft(let text, let isEdited)?: use(AttachedSchema(draft: text, name: draftName, isEdited: isEdited))
+        case nil:
+            #if !os(macOS)
+            // The sample made from the launch screen comes without its schema file.
+            if SampleDocument.isOrder(analysis.source) {
+                use(AttachedSchema(draft: SampleDocument.orderSchema, name: SampleDocument.schemaName))
+            }
+            #endif
         }
-        #if !os(macOS)
-        // The sample made from the launch screen comes without its schema file.
-        if SampleDocument.isOrder(analysis.source) {
-            use(AttachedSchema(draft: SampleDocument.orderSchema, name: SampleDocument.schemaName))
-        }
-        #endif
+    }
+
+    /// What a draft for this document is called.
+    var draftName: String {
+        (fileURL?.deletingPathExtension().lastPathComponent ?? String(localized: "Untitled")) + ".schema.json"
     }
 
     /// Validates with the schema in a file, now and each time the document is opened.
@@ -457,26 +491,62 @@ final class DocumentSession {
         if let fileURL { SchemaMemory.remember(url, for: fileURL) }
     }
 
-    func attachDraft(_ text: String) {
-        let base = fileURL?.deletingPathExtension().lastPathComponent ?? String(localized: "Untitled")
-        use(AttachedSchema(draft: text, name: "\(base).schema.json"))
-    }
+    /// Validates with a draft, which is kept with the document until it's saved as a file.
+    func attachDraft(_ draft: AttachedSchema) { use(draft) }
 
     func detachSchema() {
-        attached?.close()
-        attached = nil
-        if subject == .schema { subject = .document }
-        if let fileURL { SchemaMemory.remember(nil, for: fileURL) }
-        report = nil
-        needsValidation = false
-        updateIssues()
+        replacingDraft { [weak self] in
+            guard let self else { return }
+            attached?.close(isDetaching: true)
+            attached = nil
+            if subject == .schema { subject = .document }
+            if let fileURL { SchemaMemory.remember(nil, for: fileURL) }
+            report = nil
+            needsValidation = false
+            updateIssues()
+        }
+    }
+
+    /// Does something that discards the attached draft, asking first if someone worked on it.
+    func replacingDraft(_ action: @escaping () -> Void) {
+        guard let attached, attached.isDraft, attached.isEdited else {
+            action()
+            return
+        }
+        draftReplacement = action
+        asksAboutDraft = true
+    }
+
+    /// The answer to what ``replacingDraft(_:)`` asks is that it can go.
+    func discardDraft() {
+        let action = draftReplacement
+        draftReplacement = nil
+        // Once the question is gone, because this can ask for a file.
+        if let action { Task { action() } }
     }
 
     private func use(_ schema: AttachedSchema) {
-        attached?.close()
+        attached?.close(isDetaching: true)
         attached = schema
         schema.onChange = { [weak self] in self?.validate() }
-        schema.load()
+        schema.documentURL = fileURL
+        // A draft that comes from its own sheet is already loaded.
+        if case .loading = schema.state { schema.load() } else { validate() }
+    }
+
+    /// The schema's editor is only hidden, and keys mustn't go on changing it.
+    private func leaveSchemaText() {
+        if attached?.editor?.isFocused == true { Platform.releaseKeyboard() }
+    }
+
+    /// Shows the text of what was selected in the outline.
+    private func schemaModeChanged() {
+        if schemaMode != .text { leaveSchemaText() }
+        guard schemaMode == .text, let schema = attached, let editor = schema.editor, let line = schema.outline?.selectedLine,
+            let tree = schema.document?.tree, schema.syntaxError == nil, line.item.node < tree.count
+        else { return }
+        let start = tree.keyRange(line.item.node)?.lowerBound ?? tree.range(line.item.node).lowerBound
+        editor.show(tree.source.utf16Range(of: start..<tree.range(line.item.node).upperBound), selects: false)
     }
 
     func setTreatsAsSchema(_ isSchema: Bool) {
@@ -533,7 +603,8 @@ final class DocumentSession {
                 result = try? await SchemaValidator.check(schema)
             }
             isValidating = false
-            if revision == self.revision, let result {
+            // If the schema changed meanwhile, that's validated next.
+            if revision == self.revision, !validatesAgain, let result {
                 report = result
                 updateIssues()
             }
@@ -588,14 +659,19 @@ final class DocumentSession {
 
     // MARK: Changing the document
 
+    /// Whether there's something showing to format.
+    var canFormat: Bool { subject == .schema ? schemaMode == .text && attached?.canFormat == true : tree != nil }
+
     func format(_ style: JSONFormatter.Style? = nil, sortsKeys: Bool = false, name: String) {
+        if subject == .schema {
+            attached?.format(style, sortsKeys: sortsKeys, name: name)
+            return
+        }
         guard let tree, isCurrent else {
             Platform.beep()
             return
         }
-        // Sorting keeps a document that's on one line on one line.
-        let current: JSONFormatter.Style = tree.source.bytes.contains(0x0A) || tree.count == 1 ? .pretty(Preferences.indent) : .minified
-        let formatter = JSONFormatter(style: style ?? current, sortsKeys: sortsKeys)
+        let formatter = JSONFormatter(style: style ?? .matching(tree), sortsKeys: sortsKeys)
         slots[.format] = Task {
             guard let formatted = await Self.format(tree, formatter), !Task.isCancelled, isCurrent, self.tree?.source == tree.source else { return }
             guard formatted != tree.source else { return }

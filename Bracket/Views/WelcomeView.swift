@@ -90,6 +90,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Waits for changes to attached schemas to be written.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard AttachedSchema.hasUnsaved else { return .terminateNow }
+        Task {
+            await AttachedSchema.saveAll()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     /// The Dock icon was clicked, or the app was opened again while running.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         // AppKit brings back a minimized window itself.

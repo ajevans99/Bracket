@@ -1,59 +1,131 @@
 import BracketCore
 import SwiftUI
 
-/// The schema attached to a document, as an outline or as text. It's edited in its own window.
+/// The attached schema, as an outline or as text to edit.
 struct AttachedSchemaView: View {
     var session: DocumentSession
+    var schema: AttachedSchema
+    var isCompact: Bool
+    /// Whether it's in front. Behind the document, only its editor stays.
+    var isShowing: Bool
 
     var body: some View {
-        if let schema = session.attached {
-            VStack(spacing: 0) {
-                if let message = schema.message { banner(message, schema) }
-                switch schema.state {
-                case .loading: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .failed:
-                    ContentUnavailableView {
-                        Label("Couldn’t Read the Schema", systemImage: "exclamationmark.triangle")
-                    } actions: {
-                        Button("Attach Another Schema…") { session.request(.schema) }
-                    }
-                case .ready(let document):
-                    if session.schemaMode == .text {
-                        TextReader(source: document.tree.source)
-                    } else if let outline = schema.outline {
-                        SchemaOutlineView(outline: outline)
-                    }
+        VStack(spacing: 0) {
+            if isShowing { SchemaBanner(session: session, schema: schema, isCompact: isCompact) }
+            ZStack {
+                if let editor = schema.editor {
+                    textEditor(editor)
+                        .opacity(session.schemaMode == .text ? 1 : 0)
+                        .allowsHitTesting(session.schemaMode == .text)
+                        .accessibilityHidden(!isShowing || session.schemaMode != .text)
                 }
+                if isShowing, session.schemaMode == .outline || schema.editor == nil { content }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func textEditor(_ editor: EditorModel) -> some View {
+        UnderBars {
+            #if os(macOS)
+            CodeEditor(model: editor, isEditable: !schema.isReadOnly, ownUndoManager: schema.undoManager)
+            #else
+            CodeEditor(model: editor, showsLineNumbers: !isCompact, isEditable: !schema.isReadOnly, ownUndoManager: schema.undoManager)
+            #endif
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch schema.state {
+        case .loading: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .failed:
+            ContentUnavailableView {
+                Label("Couldn’t Read the Schema", systemImage: "exclamationmark.triangle")
+            } actions: {
+                if schema.editor != nil { Button("Show Text") { session.schemaMode = .text } }
+                Button("Attach Another Schema…") { session.request(.schema) }
+            }
+        case .ready(let document):
+            if session.schemaMode == .text {
+                TextReader(source: document.tree.source)
+            } else if let outline = schema.outline {
+                SchemaOutlineView(outline: outline) { session.schemaMode = .text }
+            }
+        }
+    }
+}
+
+/// What there is to know, or decide, about the attached schema.
+private struct SchemaBanner: View {
+    var session: DocumentSession
+    var schema: AttachedSchema
+    var isCompact: Bool
+
+    var body: some View {
+        if schema.conflict != nil {
+            banner("This schema was also changed in another app or window. Your changes aren’t saved.", isWarning: true, isWide: true) {
+                Button("Keep Mine") { schema.keepMine() }
+                Button("Use Theirs") { schema.useFile() }
+            }
+        } else if let error = schema.saveError {
+            banner("Couldn’t save the schema. \(error)", isWarning: true, isWide: true) {
+                Button("Try Again") { Task { await schema.save() } }
+            }
+        } else if let message = schema.message, session.schemaMode == .outline || schema.editor == nil {
+            // In the text, what's wrong is marked where it is.
+            banner("\(message)", isWarning: true) {}
+        } else if schema.isReadOnly {
+            banner("Bracket doesn’t have permission to change this file.", isWarning: false) {
+                Button("Attach Again…") { session.request(.schema) }
+            }
+        } else if schema.isDraft {
+            banner(
+                session.fileURL == nil ? "This draft isn’t saved." : "This draft is kept with “\(session.fileName)”. Save it to use it anywhere else.",
+                isWarning: false
+            ) {
+                Button("Save…") { session.savesDraft = true }
             }
         }
     }
 
-    private func banner(_ message: String, _ schema: AttachedSchema) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .symbolRenderingMode(.multicolor)
-                .accessibilityHidden(true)
-            Text(message)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            #if os(macOS)
-            if let url = schema.url {
-                Button("Open Schema") { DocumentOpener.open([url]) }
-                    .controlSize(.small)
+    /// - Parameter isWide: Whether the message needs the actions below it on iPhone.
+    private func banner(
+        _ message: LocalizedStringKey, isWarning: Bool, isWide: Bool = false, @ViewBuilder actions: () -> some View
+    ) -> some View {
+        let isStacked = isWide && isCompact
+        let layout =
+            isStacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+        return layout {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if isWarning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .symbolRenderingMode(.multicolor)
+                        .accessibilityHidden(true)
+                }
+                // Without a fixed height, which AppKit would measure at the narrowest width and
+                // stretch the window's content to fit.
+                Text(message)
             }
-            #endif
+            if !isStacked { Spacer(minLength: 8) }
+            HStack(spacing: 8, content: actions)
+                .controlSize(.small)
+                .buttonStyle(.bordered)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(.callout)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { VStack(spacing: 0) { Divider() } }
     }
 }
 
 /// A schema as a list of what it describes: names, types and descriptions, opened as they're read.
 struct SchemaOutlineView: View {
     @Bindable var outline: SchemaOutlineModel
+    /// Shows the selection in the text, for a schema that's edited here.
+    var onEdit: (() -> Void)?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -74,6 +146,12 @@ struct SchemaOutlineView: View {
                         #endif
                         .id(line.id)
                         .contextMenu {
+                            if let onEdit {
+                                Button("Show in Text") {
+                                    outline.selection = line.id
+                                    onEdit()
+                                }
+                            }
                             Button("Copy JSON Pointer") { Platform.copy(outline.schema.tree.path(line.item.node).pointer) }
                             if line.isExpandable {
                                 Button(outline.expanded.contains(line.id) ? "Collapse" : "Expand") { outline.toggle(line.id) }

@@ -6,35 +6,42 @@ import SwiftUI
 /// The document as text, with JSON colored, issues marked, and line numbers.
 struct CodeEditor: NSViewRepresentable {
     var model: EditorModel
-    @Environment(\.undoManager) private var undoManager
+    var isEditable = true
+    /// For text that isn't the document's. The document's undo manager would mark it as changed.
+    var ownUndoManager: UndoManager?
+    @Environment(\.undoManager) private var documentUndoManager
 
     static let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+
+    private var undoManager: UndoManager? { ownUndoManager ?? documentUndoManager }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
     func makeNSView(context: Context) -> EditorContainer {
         let container = EditorContainer(model: model, coordinator: context.coordinator)
         context.coordinator.textView = container.textView
-        context.coordinator.documentUndoManager = undoManager
+        context.coordinator.undoManager = undoManager
+        container.textView.isEditable = isEditable
         model.attach(container.textView)
         return container
     }
 
     func updateNSView(_ container: EditorContainer, context: Context) {
-        context.coordinator.documentUndoManager = undoManager
+        context.coordinator.undoManager = undoManager
+        if container.textView.isEditable != isEditable { container.textView.isEditable = isEditable }
     }
 
     static func dismantleNSView(_ container: EditorContainer, coordinator: Coordinator) {
         coordinator.model.detach(container.textView)
-        if let storage = container.textView.textStorage { coordinator.documentUndoManager?.removeAllActions(withTarget: storage) }
+        if let storage = container.textView.textStorage { coordinator.undoManager?.removeAllActions(withTarget: storage) }
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
         let model: EditorModel
         let styler = EditorStyler()
         weak var textView: EditorNSTextView?
-        /// The document's, so edits mark it as changed.
-        weak var documentUndoManager: UndoManager?
+        /// The document's, so edits mark it as changed, or the attached schema's.
+        weak var undoManager: UndoManager?
         /// Set while the text is replaced from disk, which isn't an edit.
         var isLoading = false
 
@@ -43,7 +50,7 @@ struct CodeEditor: NSViewRepresentable {
             styler.paragraphs.model = model
         }
 
-        func undoManager(for view: NSTextView) -> UndoManager? { documentUndoManager }
+        func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !isLoading, let textView else { return }
@@ -239,8 +246,8 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         undoManager?.setActionName(name)
     }
 
-    func show(_ range: NSRange, takesFocus: Bool) {
-        setSelectedRange(range)
+    func show(_ range: NSRange, selects: Bool, takesFocus: Bool) {
+        setSelectedRange(selects ? range : NSRange(location: range.location, length: 0))
         scrollToSelection()
         if takesFocus, !isHiddenOrHasHiddenAncestor { window?.makeFirstResponder(self) }
         // Text that hasn't been laid out has an estimated height, so the first scroll can land
