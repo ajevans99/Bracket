@@ -38,7 +38,7 @@ struct TreeView: View {
                     rowHeight: scaledRowHeight,
                     version: AnyHashable(
                         TreeVersion(
-                            rows: rows, issues: session.issues, notes: session.notes?.nodes.count ?? 0, appearance: Appearance.shared.version,
+                            rows: rows, issues: session.issues, notes: session.notesVersion, appearance: Appearance.shared.version,
                             matcher: session.matcher)),
                     selection: session.selection.flatMap { rows.row(of: $0) },
                     change: session.rowChange,
@@ -126,7 +126,7 @@ nonisolated private struct TreeVersion: Hashable {
 private struct TreeRow: View {
     var rows: TreeRows
     var node: JSONTree.Node
-    var issues: Set<JSONTree.Node>
+    var issues: [JSONTree.Node: Issue.Severity]
     var notes: ValueNotes
     var matcher: HighlightMatcher
     var isEmphasized: Bool
@@ -164,10 +164,10 @@ private struct TreeRow: View {
                     .font(.caption)
                     .foregroundStyle(style(.secondary))
             }
-            if issues.contains(node) {
+            if let severity = issues[node] {
                 Image(systemName: isIssueInside ? "circle.fill" : "exclamationmark.circle.fill")
                     .font(isIssueInside ? .system(size: 6) : .body)
-                    .foregroundStyle(isEmphasized ? .white : Color(JSONPalette.error))
+                    .foregroundStyle(isEmphasized ? .white : Color(JSONPalette.color(for: severity)))
                     .accessibilityLabel(isIssueInside ? "Contains problems" : "Has a problem")
             }
         }
@@ -190,7 +190,7 @@ private struct TreeRow: View {
         .accessibilityAction(named: rows.isExpanded(node) ? "Collapse" : "Expand", toggle)
     }
 
-    private var isIssueInside: Bool { rows.tree.kind(node).isContainer && rows.tree.children(node).contains { issues.contains($0) } }
+    private var isIssueInside: Bool { rows.tree.kind(node).isContainer && rows.tree.children(node).contains { issues[$0] != nil } }
 
     @ViewBuilder private var chevron: some View {
         if rows.isExpandable(node) {

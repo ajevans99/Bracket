@@ -43,4 +43,6 @@ nonisolated enum Limits {
     static let coloredLine = 5_000
     /// The biggest document validated without being asked.
     static let automaticValidation = 5_000_000
+    /// Bytes that take a moment to validate, about 0.1 seconds.
+    static let quickValidation = 200_000
 }

@@ -246,6 +246,10 @@ struct SessionView: View {
                 session.comparison = model
                 #endif
             case "problem": if let issue = session.issues.dropFirst().first { session.show(issue) }
+            case let pointer where pointer.hasPrefix("/"):
+                guard let node = session.tree?.node(atPointer: pointer) else { break }
+                session.show(node)
+                session.showsInspector = true
             default: break
             }
         }

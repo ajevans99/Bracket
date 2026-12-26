@@ -45,6 +45,31 @@ struct ProblemTranslator {
         problems.append(problem)
     }
 
+    // MARK: Annotations
+
+    mutating func choices(in result: ValidationResult, schema: SchemaDocument) -> AppliedChoices {
+        var choices = AppliedChoices(tree: instance, schema: schema)
+        for annotation in result.annotations ?? [] where annotation.keyword == ChoiceMarker.keyword {
+            guard let choice = annotation.jsonValue.string.flatMap({ Int($0) }) else { continue }
+            choices.branches[resolver.node(atPointer: annotation.instanceLocation.jsonPointerString), default: []].append(choice)
+        }
+        return choices
+    }
+
+    mutating func annotations(in result: ValidationResult) -> [ValueAnnotation] {
+        var found: [(node: JSONTree.Node, annotation: ValueAnnotation)] = []
+        var seen = Set<ValueAnnotation>()
+        for annotation in result.annotations ?? [] where !ValueAnnotation.internalKeywords.contains(annotation.keyword) {
+            let node = resolver.node(atPointer: annotation.instanceLocation.jsonPointerString)
+            let json = annotation.jsonValue
+            let value = ValueAnnotation(path: instance.path(node), keyword: annotation.keyword, value: json.string ?? (try? json.serialized()) ?? "")
+            if seen.insert(value).inserted { found.append((node, value)) }
+        }
+        // Those for the same value stay in the schema's order.
+        let order = found.indices.sorted { (found[$0].node, $0) < (found[$1].node, $1) }
+        return order.prefix(SchemaValidator.annotationLimit).map { found[$0].annotation }
+    }
+
     // MARK: Errors
 
     private mutating func translate(_ error: ValidationError) -> [Problem] {

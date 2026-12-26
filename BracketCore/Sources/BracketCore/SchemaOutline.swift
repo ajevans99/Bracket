@@ -38,6 +38,8 @@ public struct SchemaSummary: Sendable, Hashable {
     /// “Deprecated”, “Read only” and “Write only”.
     public var flags: [String] = []
     public var comment: String?
+    /// Keywords that JSON Schema doesn't define, such as `x-unit`.
+    public var custom: [Constraint] = []
 
     /// For a line that isn't a schema.
     public static let empty = SchemaSummary(type: "")
@@ -145,7 +147,7 @@ extension SchemaDocument {
         SchemaOutlineItem(id: parent.id + "/\(node)", name: name, role: role, node: node)
     }
 
-    private func choiceName(_ schema: Node) -> String? {
+    func choiceName(_ schema: Node) -> String? {
         keyword("title", in: schema).flatMap(tree.string) ?? referenceName(schema) ?? facet("title", of: schema).flatMap(tree.string)
     }
 
@@ -159,11 +161,16 @@ extension SchemaDocument {
 
     // MARK: Summaries
 
-    public func summary(of schema: Node) -> SchemaSummary {
+    /// - Parameter others: More schemas that apply to the same values, for what `schema` doesn't say.
+    public func summary(of schema: Node, with others: [Node] = []) -> SchemaSummary {
+        let own = facets(of: schema)
+        let facets = own + others.filter { !own.contains($0) }
+        func facet(_ keyword: String, of _: Node) -> Node? { facets.lazy.compactMap { self.keyword(keyword, in: $0) }.first }
         func text(_ keyword: String) -> String? { facet(keyword, of: schema).flatMap(tree.string) }
         func flag(_ keyword: String) -> Bool { facet(keyword, of: schema).flatMap(tree.boolean) == true }
         var summary = SchemaSummary(type: typeDescription(of: schema))
-        summary.title = text("title")
+        // A choice's title names the choice, not what it's a choice for.
+        summary.title = own.lazy.compactMap { keyword("title", in: $0) }.first.flatMap(tree.string)
         summary.description = text("description")
         summary.comment = text("$comment")
         summary.kinds = kinds(of: schema)
@@ -181,6 +188,13 @@ extension SchemaDocument {
                 summary.constraints.append(.init(name: name, value: keyword == "uniqueItems" ? "Yes" : "Not allowed"))
             } else {
                 summary.constraints.append(.init(name: name, value: tree.string(value) ?? inlineText(value), isCode: isCode))
+            }
+        }
+        for facet in facets where tree.kind(facet) == .object {
+            for member in tree.children(facet) {
+                guard let name = tree.key(member), !StandardKeywords.all.contains(name) else { continue }
+                let constraint = SchemaSummary.Constraint(name: name, value: tree.string(member) ?? inlineText(member), isCode: tree.kind(member).isContainer)
+                if !summary.custom.contains(constraint) { summary.custom.append(constraint) }
             }
         }
         return summary

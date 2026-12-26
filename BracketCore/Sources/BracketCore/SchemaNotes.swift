@@ -24,29 +24,36 @@ public struct SchemaNotes: Sendable {
 
     public init() {}
 
+    /// Text that the schema says holds something else, such as JSON.
+    public private(set) var contents: [(node: JSONTree.Node, rule: ContentRule)] = []
+
+    /// - Parameter choices: What validating `tree` found out about which choices fit.
     /// - Throws: Only `CancellationError`.
-    public init(_ tree: JSONTree, schema: SchemaDocument) throws {
+    public init(_ tree: JSONTree, schema: SchemaDocument, choices: AppliedChoices? = nil) throws {
         let values = try tree.contentHashes()
         let defaults = try schema.tree.contentHashes()
+        let describesContent = schema.describesContent
         var walker = Walker(schema: schema)
         // What applies to each container that's open, innermost last.
         var stack: [(end: JSONTree.Node, scope: Scope)] = []
         for node in 0..<tree.count {
             if node & 0xFFF == 0 { try Task.checkCancellation() }
             while let last = stack.last, node >= last.end { stack.removeLast() }
+            let fitting = choices?[node] ?? []
             var notes: ValueNotes = []
             var scope: Scope
             if let parent = stack.last?.scope {
                 let component: JSONPath.Component = tree.key(node).map { .key($0) } ?? .index(tree.ordinal(node))
-                scope = walker.step(component, from: parent)
+                scope = walker.step(component, from: parent, choices: fitting)
                 if case .key(let key) = component, walker.isUnknown(key, in: parent) { notes.insert(.isUnknown) }
             } else {
-                scope = walker.root
+                scope = schema.expand([JSONTree.root], choices: fitting)
             }
             if scope.certain.contains(where: { schema.keyword("deprecated", in: $0).flatMap(schema.tree.boolean) == true }) { notes.insert(.isDeprecated) }
             if let value = scope.certain.lazy.compactMap({ schema.keyword("default", in: $0) }).first {
                 notes.insert(values[node] == defaults[value] ? .isDefault : .differsFromDefault)
             }
+            if describesContent, tree.kind(node) == .string, let rule = schema.contentRule(in: scope.certain) { contents.append((node, rule)) }
             if !notes.isEmpty {
                 nodes.append((node, notes))
                 index[node] = notes
@@ -59,13 +66,7 @@ public struct SchemaNotes: Sendable {
         }
     }
 
-    /// The schemas for a value.
-    private struct Scope: Hashable {
-        /// Those that apply whatever the value is.
-        var certain: [JSONTree.Node] = []
-        /// Those and the ones that might, such as the choices in `anyOf`.
-        var possible: [JSONTree.Node] = []
-    }
+    private typealias Scope = ApplyingSchemas
 
     /// Values in the same place have the same schemas, so each step is worked out once.
     private struct Walker {
@@ -73,15 +74,14 @@ public struct SchemaNotes: Sendable {
         private struct Step: Hashable {
             var scope: Scope
             var component: JSONPath.Component
+            var choices: [JSONTree.Node] = []
         }
         private var steps: [Step: Scope] = [:]
         private var unknown: [Step: Bool] = [:]
 
         init(schema: SchemaDocument) { self.schema = schema }
 
-        var root: Scope { Scope(certain: schema.facets(of: JSONTree.root), possible: schema.applying(to: [JSONTree.root])) }
-
-        mutating func step(_ component: JSONPath.Component, from scope: Scope) -> Scope {
+        mutating func step(_ component: JSONPath.Component, from scope: Scope, choices: [JSONTree.Node]) -> Scope {
             guard !scope.possible.isEmpty else { return Scope() }
             var component = component
             // Items past the ones a schema lists by place all have the same schema.
@@ -91,10 +91,11 @@ public struct SchemaNotes: Sendable {
                     .filter { schema.tree.kind($0) == .array }.map(schema.tree.childCount).max() ?? 0
                 component = .index(min(index, listed))
             }
-            let step = Step(scope: scope, component: component)
+            let step = Step(scope: scope, component: component, choices: choices)
             if let known = steps[step] { return known }
-            let certain = scope.certain.flatMap { schema.step(component, from: $0) }.flatMap(schema.facets)
-            let result = Scope(certain: certain, possible: schema.applying(to: scope.possible.flatMap { schema.step(component, from: $0) }))
+            let result = Scope(
+                certain: schema.expand(scope.certain.flatMap { schema.step(component, from: $0) }, choices: choices).certain,
+                possible: schema.expand(scope.possible.flatMap { schema.step(component, from: $0) }, choices: choices).possible)
             // Keys can be data, and then remembering them all would cost more than it saves.
             if steps.count < 20_000 { steps[step] = result }
             return result

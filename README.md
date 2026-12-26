@@ -41,6 +41,12 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
   the value. The inspector shows the rule it broke, and Show Rule in Schema opens the schema there.
 - **Read a schema as an outline** with its types, descriptions, and requirements. Open a schema by
   itself, or select the attached one in the sidebar.
+- **See what applies.** The inspector shows what the schema says about a value: its description, default,
+  examples, and custom keywords such as `x-unit`. With `oneOf` or `anyOf`, that comes from the choice the
+  value fits.
+- **Look inside text.** When a schema gives a string a `contentMediaType` or `contentEncoding`, the
+  inspector shows the JSON, text, or image inside. JSON is checked with its `contentSchema`, and
+  problems are listed as warnings.
 - **Edit the attached schema** in its Text view. The document is checked again as you type, and changes
   are saved to the schema's file. If the file also changed somewhere else, Bracket asks which to keep.
 - **Check a schema** by opening it. Bracket checks it against its own rules, and finds references
@@ -77,7 +83,7 @@ without opening Bracket.
 
 | Action | Result |
 |---|---|
-| Validate JSON | Whether it's valid, and its problems with their paths. A schema is optional |
+| Validate JSON | Whether it's valid, its problems with their paths, and what the schema says about its values. A schema is optional |
 | Get Value from JSON | The value at a path such as `items[2].price` |
 | Set Value in JSON | The same JSON with one value changed |
 | Format JSON | Formatted or minified JSON, with its keys sorted if you like |

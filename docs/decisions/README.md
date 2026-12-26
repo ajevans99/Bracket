@@ -12,3 +12,4 @@ and what follows. When a decision changes, add a record that replaces it.
 | [0005](0005-one-app-on-every-platform.md) | One target for every platform, with AppKit and UIKit where they count |
 | [0006](0006-editing-schemas.md) | Edit the attached schema in place, and never overwrite a change made elsewhere |
 | [0007](0007-colors-and-meaning.md) | Red is for problems, color follows meaning, and a theme is a JSON file |
+| [0008](0008-annotations.md) | Ask the validator which of a schema’s choices apply to a value |

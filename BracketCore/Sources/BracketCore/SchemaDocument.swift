@@ -144,15 +144,7 @@ public struct SchemaDocument: Sendable {
     /// The schemas that describe the value at `path` of a document, those with the most to say
     /// first. Choices such as `anyOf` contribute all their members.
     public func schemas(describing path: JSONPath) -> [Node] {
-        var current = applying(to: [JSONTree.root])
-        for component in path.components {
-            var next: [Node] = []
-            for schema in current { next.append(contentsOf: step(component, from: schema)) }
-            current = applying(to: next)
-            if current.isEmpty { break }
-        }
-        let described = current.filter { keyword("description", in: $0) != nil || keyword("title", in: $0) != nil }
-        return described + current.filter { !described.contains($0) && tree.childCount($0) > 0 }
+        described(applying(at: path))
     }
 
     func step(_ component: JSONPath.Component, from schema: Node) -> [Node] {
@@ -174,18 +166,6 @@ public struct SchemaDocument: Sendable {
             guard let items = keyword("items", in: schema) else { return [] }
             return tree.kind(items) == .array ? tree.child(items, at: index).map { [$0] } ?? [] : [items]
         }
-    }
-
-    /// `schemas` and all the schemas they apply to the same value.
-    func applying(to schemas: [Node]) -> [Node] {
-        var result: [Node] = []
-        var pending = Array(schemas.reversed())
-        while let current = pending.popLast() {
-            guard !result.contains(current), result.count < 256 else { continue }
-            result.append(current)
-            pending.append(contentsOf: Self.inPlace(current, tree: tree, target: targets[current]).reversed())
-        }
-        return result
     }
 
     /// The schemas a schema applies to the same value: references, combinations and conditions.

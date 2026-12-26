@@ -30,6 +30,11 @@ public struct ValidationReport: Sendable {
     public var problems: [Problem]
     public var total: Int
     public var duration: Duration
+    /// Which of the schema's choices each value fits. `nil` if the schema has none.
+    public var choices: AppliedChoices?
+    /// What the schema says about values that fit it, in document order, if it was asked for. At most
+    /// ``SchemaValidator/annotationLimit``.
+    public var annotations: [ValueAnnotation] = []
 
     public var isValid: Bool { total == 0 }
 }
@@ -51,6 +56,7 @@ public struct SchemaValidator: Sendable {
     }
 
     public static let problemLimit = 1_000
+    public static let annotationLimit = 5_000
 
     public let document: SchemaDocument
     private let schema: Schema
@@ -68,12 +74,12 @@ public struct SchemaValidator: Sendable {
         self.document = document
         schema = try await LargeStack.run {
             try Schema(
-                rawSchema: document.tree.jsonValue(),
+                rawSchema: ChoiceMarker.schemaValue(document),
                 context: Context(dialect: .draft2020_12, formatValidators: checksFormats ? DefaultFormatValidators.all : []))
         }
     }
 
-    public func validate(_ tree: JSONTree) async throws -> ValidationReport {
+    public func validate(_ tree: JSONTree, listsAnnotations: Bool = false) async throws -> ValidationReport {
         let schema = schema
         let document = document
         return try await LargeStack.run {
@@ -82,7 +88,11 @@ public struct SchemaValidator: Sendable {
             try Task.checkCancellation()
             let result = schema.validate(instance)
             var translator = ProblemTranslator(instance: tree, schema: document.tree)
-            return translator.report(result, since: start)
+            var report = translator.report(result, since: start)
+            if document.hasChoices { report.choices = translator.choices(in: result, schema: document) }
+            if listsAnnotations { report.annotations = translator.annotations(in: result) }
+            report.duration = .now - start
+            return report
         }
     }
 
@@ -143,16 +153,19 @@ enum LargeStack {
 extension JSONTree {
     /// The document as a value swift-json-schema can validate. Recursive, so it needs a
     /// ``LargeStack``.
-    func jsonValue(_ node: Node = JSONTree.root) -> JSONValue {
+    ///
+    /// - Parameter change: Changes an object before it's used.
+    func jsonValue(_ node: Node = JSONTree.root, change: ((Node, inout OrderedDictionary<String, JSONValue>) -> Void)? = nil) -> JSONValue {
         switch kind(node) {
         case .object:
             var object = OrderedDictionary<String, JSONValue>(minimumCapacity: childCount(node))
-            for child in children(node) { object[key(child) ?? ""] = jsonValue(child) }
+            for child in children(node) { object[key(child) ?? ""] = jsonValue(child, change: change) }
+            change?(node, &object)
             return .object(object)
         case .array:
             var array: [JSONValue] = []
             array.reserveCapacity(childCount(node))
-            for child in children(node) { array.append(jsonValue(child)) }
+            for child in children(node) { array.append(jsonValue(child, change: change)) }
             return .array(array)
         case .string: return .string(string(node) ?? "")
         case .number: return (try? JSONNumberLiteral(text(node))).map(JSONValue.numberLiteral) ?? .null

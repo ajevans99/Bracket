@@ -91,8 +91,11 @@ private struct ValueInspector: View {
     var tree: JSONTree
     var node: JSONTree.Node
     var isSheet: Bool
+    @State private var preview: ContentPreview?
 
     var body: some View {
+        let schemas = session.schemas(for: node)
+        let contents = contents(schemas)
         Form {
             Section {
                 if !isSheet { header }
@@ -104,8 +107,9 @@ private struct ValueInspector: View {
             ForEach(session.issues.filter { $0.node == node }) { issue in
                 IssueSection(session: session, issue: issue)
             }
-            if let schema = session.attached?.document, let rule = schema.schemas(describing: tree.path(node)).first {
-                RuleSections(schema: schema, node: rule, heading: String(localized: "Schema")) {
+            if contents != nil, let preview { ContentSection(preview: preview) }
+            if let (schema, applying) = schemas, let rule = schema.described(applying).first {
+                RuleSections(schema: schema, node: rule, others: applying.certain, matches: applying.matches, heading: String(localized: "Schema")) {
                     session.showRule(at: rule)
                 }
             }
@@ -117,6 +121,16 @@ private struct ValueInspector: View {
             }
         }
         .formStyle(.grouped)
+        .task(id: contents) {
+            let new = if let contents { await ContentPreview.make(contents) } else { ContentPreview?.none }
+            if !Task.isCancelled { preview = new }
+        }
+    }
+
+    private func contents(_ schemas: (schema: SchemaDocument, applying: ApplyingSchemas)?) -> ContentPreview.Source? {
+        guard tree.kind(node) == .string, let (schema, applying) = schemas, let rule = schema.contentRule(in: applying.certain), let text = tree.string(node)
+        else { return nil }
+        return ContentPreview.Source(text: text, rule: rule)
     }
 
     /// Changes with the value, so fields start over with it.
@@ -436,12 +450,17 @@ private struct RuleInspector: View {
 private struct RuleSections: View {
     var schema: SchemaDocument
     var node: JSONTree.Node
+    /// More that applies to the same value, such as the choice it fits.
+    var others: [JSONTree.Node] = []
+    /// The names of the choices it fits.
+    var matches: [String] = []
     var heading: String?
     var isRequired = false
     var show: (() -> Void)?
 
     var body: some View {
-        let summary = schema.summary(of: node)
+        let summary = schema.summary(of: node, with: others)
+        let matches = matches.filter { $0 != summary.title }
         Section {
             if let title = summary.title, heading != nil { Text(title).fontWeight(.medium) }
             if let description = summary.description {
@@ -450,6 +469,7 @@ private struct RuleSections: View {
                     .textSelection(.enabled)
             }
             LabeledContent("Type", value: summary.type)
+            if !matches.isEmpty { LabeledContent("Matches", value: matches.formatted(.list(type: .and))) }
             if isRequired { LabeledContent("Required", value: String(localized: "Yes")) }
             ForEach(summary.constraints, id: \.self) { constraint in
                 LabeledContent(constraint.name) {
@@ -471,6 +491,18 @@ private struct RuleSections: View {
         }
         if !summary.allowedValues.isEmpty { values(String(localized: "Allowed Values"), summary.allowedValues) }
         if !summary.examples.isEmpty { values(String(localized: "Examples"), summary.examples) }
+        if !summary.custom.isEmpty {
+            Section("Custom Keywords") {
+                ForEach(summary.custom, id: \.self) { keyword in
+                    LabeledContent(keyword.name) {
+                        Text(verbatim: keyword.value)
+                            .font(keyword.isCode ? .callout.monospaced() : nil)
+                            .lineLimit(8)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
     }
 
     private func values(_ title: String, _ values: [String]) -> some View {

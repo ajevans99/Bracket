@@ -21,6 +21,8 @@ public enum JSONActions {
         /// At most ``SchemaValidator/problemLimit``.
         public var problems: [Problem]
         public var total: Int
+        /// What the schema says about the values that fit it, at most ``SchemaValidator/annotationLimit``.
+        public var annotations: [ValueAnnotation] = []
         public var isValid: Bool { total == 0 }
     }
 
@@ -61,8 +63,10 @@ public enum JSONActions {
         } catch let error as JSONSyntaxError {
             return Validation(problems: [.init(path: "", message: "Line \(error.line), column \(error.column): \(error.message)")], total: 1)
         }
-        guard let report = try await validator?.validate(tree) else { return Validation(problems: [], total: 0) }
-        return Validation(problems: report.problems.map { .init(path: $0.path.expression, message: $0.message) }, total: report.total)
+        guard let report = try await validator?.validate(tree, listsAnnotations: true) else { return Validation(problems: [], total: 0) }
+        return Validation(
+            problems: report.problems.map { .init(path: $0.path.expression, message: $0.message) }, total: report.total,
+            annotations: report.annotations)
     }
 
     /// The value at a path: a string's own text, and anything else as JSON. `nil` if nothing's there.

@@ -97,14 +97,21 @@ final class DocumentSession {
     private(set) var isValidating = false
     /// Whether the document is big enough that validating waits to be asked.
     private(set) var needsValidation = false
-    /// Values with issues, and the containers they're in.
-    private(set) var issueNodes: Set<JSONTree.Node> = []
+    /// Values with issues, and the containers they're in, with the worst for each.
+    private(set) var issueNodes: [JSONTree.Node: Issue.Severity] = [:]
     private(set) var selectedIssue: Issue.ID?
     @ObservationIgnored private var report: ValidationReport?
     @ObservationIgnored private var validatesAgain = false
 
     /// What the schema says about values besides what's wrong. `nil` until that's known.
-    private(set) var notes: SchemaNotes?
+    private(set) var notes: SchemaNotes? { didSet { notesVersion += 1 } }
+    private(set) var notesVersion = 0
+    /// Which of the schema's choices the values fit, from when the document was last validated.
+    private var choices: AppliedChoices?
+    /// Whether ``choices`` is about the document and the schema as they are now.
+    @ObservationIgnored private var choicesAreCurrent = false
+    /// What's wrong with JSON and other content inside text.
+    @ObservationIgnored private var contentProblems: [Problem] = []
     private(set) var matcher = HighlightMatcher()
     /// Set to show the rules for highlighting.
     var showsRules = false
@@ -272,8 +279,10 @@ final class DocumentSession {
         if !searchText.isEmpty { searchTextChanged() }
         attachThemeSchema()
         report = nil
-        updateNotes()
+        contentProblems = []
+        choicesAreCurrent = false
         validate()
+        updateNotes()
         updateIssues()
         findPlaces()
     }
@@ -292,20 +301,41 @@ final class DocumentSession {
 
     private func updateNotes() {
         updateMatcher()
-        let isWanted = Appearance.shared.shows(.notes) || !matcher.isEmpty
+        let isWanted = Appearance.shared.shows(.notes) || !matcher.isEmpty || attached?.document?.describesContent == true
         guard isWanted, let tree, isCurrent, let schema = attached?.document, tree.source.count <= Limits.automaticValidation else {
             slots[.notes] = nil
             if attached?.document == nil || !isWanted {
                 notes = nil
                 editor.setNotes([])
+                if !contentProblems.isEmpty {
+                    contentProblems = []
+                    updateIssues()
+                }
             }
             return
         }
+        // Validating is about to say more. Until then, what's shown is better than something else.
+        if schema.hasChoices, isValidating, !choicesAreCurrent, tree.source.count <= Limits.quickValidation { return }
+        let choices = choicesAreCurrent ? self.choices : nil
+        let checksFormats = Preferences.checksFormats
         slots[.notes] = Task {
-            guard let (notes, places) = await Self.notes(tree, schema), !Task.isCancelled, isCurrent, self.tree?.source == tree.source else { return }
+            @MainActor func isLatest() -> Bool { !Task.isCancelled && isCurrent && self.tree?.source == tree.source }
+            guard let (notes, places) = await Self.notes(tree, schema, choices), isLatest() else { return }
             self.notes = notes
             if !isReadOnlyText { editor.setNotes(places) }
+            let problems = (try? await schema.contentProblems(in: tree, notes.contents, checksFormats: checksFormats)) ?? []
+            guard isLatest(), problems != contentProblems else { return }
+            contentProblems = problems
+            updateIssues()
         }
+    }
+
+    /// The parts of the attached schema that apply to a value, and the schema they're in.
+    func schemas(for node: JSONTree.Node) -> (schema: SchemaDocument, applying: ApplyingSchemas)? {
+        guard let tree, let schema = attached?.document else { return nil }
+        // While the schema is being edited, what's known can be about the one before.
+        let choices = choices.flatMap { $0.schema.tree.source == schema.tree.source ? $0 : nil }
+        return (schema, schema.applying(at: tree.path(node), choices: choices))
     }
 
     private func findPlaces() {
@@ -579,18 +609,21 @@ final class DocumentSession {
     private func use(_ schema: AttachedSchema) {
         attached?.close(isDetaching: true)
         attached = schema
-        schema.onChange = { [weak self] in
-            self?.validate()
-            self?.updateNotes()
-        }
+        schema.onChange = { [weak self] in self?.schemaChanged() }
         schema.documentURL = fileURL
         // A draft that comes from its own sheet is already loaded.
         if case .loading = schema.state {
             schema.load()
         } else {
-            validate()
-            updateNotes()
+            schemaChanged()
         }
+    }
+
+    private func schemaChanged() {
+        choices = nil
+        choicesAreCurrent = false
+        validate()
+        updateNotes()
     }
 
     /// The schema's editor is only hidden, and keys mustn't go on changing it.
@@ -639,12 +672,15 @@ final class DocumentSession {
         let validator = attached?.validator
         guard schema != nil || validator != nil else {
             report = nil
+            choices = nil
             needsValidation = false
             updateIssues()
             return
         }
         guard isRequested || tree.source.count <= Limits.automaticValidation else {
             needsValidation = true
+            // It holds on to the document as it was.
+            choices = nil
             return
         }
         needsValidation = false
@@ -665,8 +701,12 @@ final class DocumentSession {
             // If the schema changed meanwhile, that's validated next.
             if revision == self.revision, !validatesAgain, let result {
                 report = result
+                choices = result.choices
+                choicesAreCurrent = true
                 updateIssues()
             }
+            // Those that waited for the choices, or can say more with them.
+            if revision == self.revision, !validatesAgain, attached?.document?.hasChoices == true { updateNotes() }
             if validatesAgain {
                 validatesAgain = false
                 validate(isRequested: isRequested)
@@ -691,10 +731,10 @@ final class DocumentSession {
                         id: 0, severity: .warning, message: String(localized: "“\(key)” appears more than once here. Only the last one counts."),
                         place: tree.path(node).expression, range: tree.keyRange(node) ?? tree.range(node), node: node))
             }
-            for problem in report?.problems ?? [] {
+            for (severity, problem) in (report?.problems ?? []).map({ (Issue.Severity.error, $0) }) + contentProblems.map({ (.warning, $0) }) {
                 issues.append(
                     Issue(
-                        id: 0, severity: .error, message: problem.message,
+                        id: 0, severity: severity, message: problem.message,
                         place: problem.path.isRoot ? String(localized: "Top level") : problem.path.expression,
                         range: problem.range, node: problem.node, problem: problem))
             }
@@ -702,10 +742,15 @@ final class DocumentSession {
         issues.sort { $0.range.lowerBound < $1.range.lowerBound }
         for index in issues.indices { issues[index].id = index }
         issueCount = issues.count + (report.map { $0.total - $0.problems.count } ?? 0)
-        var nodes: Set<JSONTree.Node> = []
-        for issue in issues {
-            var current = issue.node
-            while let node = current, nodes.insert(node).inserted { current = tree?.parent(node) }
+        var nodes: [JSONTree.Node: Issue.Severity] = [:]
+        for severity in [Issue.Severity.error, .warning] {
+            for issue in issues where issue.severity == severity {
+                var current = issue.node
+                while let node = current, nodes[node] == nil {
+                    nodes[node] = severity
+                    current = tree?.parent(node)
+                }
+            }
         }
         issueNodes = nodes
         let selected = self.issues.first { $0.id == selectedIssue }

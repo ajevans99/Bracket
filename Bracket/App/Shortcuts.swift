@@ -11,7 +11,7 @@ import UniformTypeIdentifiers
 struct ValidateJSONIntent: AppIntent {
     static let title: LocalizedStringResource = "Validate JSON"
     static let description = IntentDescription(
-        "Checks that text is valid JSON. With a JSON Schema, also checks that it’s what the schema allows, and lists what isn’t.",
+        "Checks that text is valid JSON. With a JSON Schema, also checks that it’s what the schema allows, and lists what isn’t and what the schema says about the rest.",
         categoryName: "Check", searchKeywords: ["schema", "lint", "check"], resultValueName: "Validation")
     static let supportedModes: IntentModes = .background
 
@@ -57,11 +57,16 @@ struct ValidationResult: TransientAppEntity {
     @Property(title: "Paths")
     var paths: [String]
 
+    /// What the schema says about the values that fit it, such as descriptions and custom keywords.
+    @Property(title: "Annotations")
+    var annotations: [AnnotationResult]
+
     init() {
         isValid = true
         count = 0
         problems = []
         paths = []
+        annotations = []
     }
 
     init(_ validation: JSONActions.Validation) {
@@ -70,12 +75,45 @@ struct ValidationResult: TransientAppEntity {
         count = validation.total
         problems = validation.problems.map(\.line)
         paths = validation.problems.map(\.path)
+        annotations = validation.annotations.map(AnnotationResult.init)
     }
 
     var displayRepresentation: DisplayRepresentation {
         guard !isValid else { return DisplayRepresentation(title: "Valid", image: .init(systemName: "checkmark.circle")) }
         return DisplayRepresentation(
             title: count == 1 ? "1 problem" : "\(count) problems", subtitle: "\(problems.first ?? "")", image: .init(systemName: "exclamationmark.circle"))
+    }
+}
+
+/// Something a schema says about a value, such as that it's deprecated.
+struct AnnotationResult: TransientAppEntity {
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Annotation"
+
+    @Property(title: "Path")
+    var path: String
+
+    /// Such as `deprecated` or `x-unit`.
+    @Property(title: "Keyword")
+    var keyword: String
+
+    @Property(title: "Value")
+    var value: String
+
+    init() {
+        path = ""
+        keyword = ""
+        value = ""
+    }
+
+    init(_ annotation: ValueAnnotation) {
+        self.init()
+        path = annotation.path.expression
+        keyword = annotation.keyword
+        value = annotation.value
+    }
+
+    var displayRepresentation: DisplayRepresentation {
+        DisplayRepresentation(title: "\(path.isEmpty ? keyword : "\(path): \(keyword)")", subtitle: "\(value)")
     }
 }
 

@@ -71,3 +71,19 @@ let report = try await time("Validate") { try await validator.validate(tree) }
 print(report.total, "problems")
 let relaxed = try await SchemaValidator(document: schema, checksFormats: false)
 _ = try await time("Without formats") { try await relaxed.validate(tree) }
+
+// Every order fits the second of two choices, and each has text with JSON inside.
+let choosing = SchemaDocument(
+    tree: try JSONTree.parse(
+        ##"""
+        {"properties": {"orders": {"items": {"oneOf": [
+          {"title": "Refund", "properties": {"total": {"exclusiveMaximum": 0}}},
+          {"title": "Order", "properties": {"total": {"minimum": 0}, "paid": {"anyOf": [{"const": true}, {"const": false, "deprecated": true}]},
+            "customer": {"properties": {"name": {"contentMediaType": "text/plain"}}}}}]}}}}
+        """##))
+let chooser = try await SchemaValidator(document: choosing, checksFormats: true)
+let chosen = try await time("Validate choices") { try await chooser.validate(tree) }
+print(chosen.total, "problems")
+let notes = try await time("Notes with choices") { try SchemaNotes(tree, schema: choosing, choices: chosen.choices) }
+_ = try await time("Check content") { try await choosing.contentProblems(in: tree, notes.contents, checksFormats: true).count }
+_ = try await time("List annotations") { try await chooser.validate(tree, listsAnnotations: true).annotations.count }

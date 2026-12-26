@@ -21,8 +21,8 @@ extension DocumentSession {
     }
 
     @concurrent
-    nonisolated static func notes(_ tree: JSONTree, _ schema: SchemaDocument) async -> (SchemaNotes, [EditorNote])? {
-        guard let notes = try? SchemaNotes(tree, schema: schema) else { return nil }
+    nonisolated static func notes(_ tree: JSONTree, _ schema: SchemaDocument, _ choices: AppliedChoices?) async -> (SchemaNotes, [EditorNote])? {
+        guard let notes = try? SchemaNotes(tree, schema: schema, choices: choices) else { return nil }
         let places = notes.nodes.map { node, notes in
             EditorNote(location: tree.source.utf16Offset(ofByte: tree.memberRange(node).lowerBound), notes: notes)
         }

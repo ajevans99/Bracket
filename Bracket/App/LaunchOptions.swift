@@ -16,6 +16,7 @@ enum LaunchOptions {
     /// `-BracketSchema Name.json` attaches a schema that's beside the document.
     static var schemaName: String? { defaults.string(forKey: "BracketSchema") }
 
-    /// `-BracketShow palette|navigator|draft|settings|schema|compare` shows that with the sample.
+    /// `-BracketShow palette|navigator|draft|settings|schema|compare` shows that with the sample, and a
+    /// JSON Pointer such as `/items/0` shows that value in the inspector.
     static var initialPane: String? { defaults.string(forKey: "BracketShow") }
 }
