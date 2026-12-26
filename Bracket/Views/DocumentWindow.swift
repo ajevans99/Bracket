@@ -32,6 +32,8 @@ struct DocumentWindow: View {
             // However the document was opened, the welcome window has done its job.
             dismissWindow(id: WelcomeWindow.id)
         }
+        #else
+        .background { OuterBarHider() }
         #endif
     }
 }
@@ -383,6 +385,46 @@ private struct FileDrop: ViewModifier {
 private struct SessionModals: ViewModifier {
     @Bindable var session: DocumentSession
     var isCompact: Bool
+
+    /// Whether a sheet that can ask for a file covers the document.
+    private var isCovered: Bool { session.showsNavigator || (isCompact && session.showsInspector) }
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(FileChooser(session: session, isActive: !isCovered))
+            .sheet(isPresented: $session.showsDraft) { SchemaDraftSheet(session: session) }
+            #if !os(macOS)
+        .sheet(item: $session.comparison) { ComparisonSheet(model: $0) }
+        .sheet(isPresented: $session.showsSettings) { SettingsSheet() }
+        .sheet(isPresented: $session.showsNavigator) { NavigatorSheet(session: session) }
+        // On iPhone the inspector is a sheet: the one `inspector` presents there doesn't show
+        // a navigation bar.
+        .sheet(isPresented: isCompact ? $session.showsInspector : .constant(false)) {
+            InspectorView(session: session, isSheet: true)
+            .modifier(FileChooser(session: session))
+            .presentationDetents([.medium, .large])
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        }
+        // The keyboard and the inspector would cover each other, so whichever came last stays.
+        .onChange(of: session.showsInspector) { _, isShown in
+            if isCompact, isShown { Platform.releaseKeyboard() }
+        }
+        .onChange(of: session.editor.isFocused) { _, isFocused in
+            if isCompact, isFocused { session.showsInspector = false }
+        }
+        // You can use the document behind the inspector, but nothing it shows appears over it.
+        .onChange(of: session.showsNavigator || session.showsSettings || session.showsDraft || session.comparison != nil) { _, isShown in
+            if isCompact, isShown { session.showsInspector = false }
+        }
+            #endif
+    }
+}
+
+/// Shows the file picker when the session asks for a file. A view that a sheet covers can't present
+/// one, so each sheet that asks for files has its own.
+struct FileChooser: ViewModifier {
+    var session: DocumentSession
+    var isActive = true
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     #endif
@@ -395,33 +437,13 @@ private struct SessionModals: ViewModifier {
             }
             .fileDialogMessage(message)
             .fileDialogConfirmationLabel(session.lastFileRequest == .comparison ? Text("Compare") : Text("Attach"))
-            .sheet(isPresented: $session.showsDraft) { SchemaDraftSheet(session: session) }
-            #if !os(macOS)
-        .sheet(item: $session.comparison) { ComparisonSheet(model: $0) }
-        .sheet(isPresented: $session.showsSettings) { SettingsSheet() }
-        .sheet(isPresented: $session.showsNavigator) { NavigatorSheet(session: session) }
-        // On iPhone the inspector is a sheet: the one `inspector` presents there doesn't show
-        // a navigation bar.
-        .sheet(isPresented: isCompact ? $session.showsInspector : .constant(false)) {
-            InspectorView(session: session, isSheet: true)
-            .presentationDetents([.medium, .large])
-            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-        }
-        // The keyboard and the inspector would cover each other, so whichever came last stays.
-        .onChange(of: session.showsInspector) { _, isShown in
-            if isCompact, isShown { Platform.releaseKeyboard() }
-        }
-        .onChange(of: session.editor.isFocused) { _, isFocused in
-            if isCompact, isFocused { session.showsInspector = false }
-        }
-            #endif
     }
 
     private var isChoosingFile: Binding<Bool> {
         Binding {
-            session.fileRequest != nil
+            isActive && session.fileRequest != nil
         } set: { isShown in
-            if !isShown { session.finishFileRequest() }
+            if isActive, !isShown { session.finishFileRequest() }
         }
     }
 

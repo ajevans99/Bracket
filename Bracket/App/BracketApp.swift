@@ -6,6 +6,8 @@ import UniformTypeIdentifiers
 struct BracketApp: App {
     #if os(macOS)
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    #else
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     #endif
 
     init() {

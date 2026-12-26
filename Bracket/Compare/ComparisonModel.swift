@@ -46,8 +46,10 @@ final class ComparisonModel: Identifiable {
         if case .ready(let comparison) = state { comparison } else { nil }
     }
 
-    /// Starts comparing; does nothing if already started.
+    /// Starts comparing; does nothing if already started. Runs again after ``close()``, because a
+    /// sheet can disappear and come back when it replaces another.
     func start() {
+        Self.models[id] = self
         guard task == nil else { return }
         task = Task {
             let result = await Self.compare(before, beforeName: beforeName, after)
@@ -57,7 +59,10 @@ final class ComparisonModel: Identifiable {
     }
 
     func close() {
-        task?.cancel()
+        if case .comparing = state {
+            task?.cancel()
+            task = nil
+        }
         Self.models[id] = nil
     }
 

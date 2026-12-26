@@ -214,6 +214,7 @@ struct NavigatorSheet: View {
                     }
                 }
         }
+        .modifier(FileChooser(session: session))
         .presentationDetents([.medium, .large])
     }
 }
