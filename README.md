@@ -8,7 +8,7 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
 [swift-json-schema](https://github.com/ajevans99/swift-json-schema). It's a companion to
 [Tablet](https://github.com/ajevans99/Tablet), a SQLite browser.
 
-> **Status:** Version 0.1 is in testing, and there are no public downloads yet. To try it,
+> **Status:** Version 1.0 is in testing, and there are no public downloads yet. To try it,
 > [build it from source](#build-run-and-test). [docs/decisions](docs/decisions/README.md) explains
 > how it works and why.
 

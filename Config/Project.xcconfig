@@ -2,7 +2,7 @@
 // Keep build settings here (not in project.xcproj) so they are reviewable as plain text.
 
 // The version of Bracket.
-MARKETING_VERSION = 0.1.0
+MARKETING_VERSION = 1.0.0
 CURRENT_PROJECT_VERSION = 1
 // Override it in Local.xcconfig to sign with a personal team.
 BRACKET_BUNDLE_IDENTIFIER = us.atlasapps.apps.bracket
