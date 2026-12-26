@@ -48,6 +48,14 @@ COMPARE
 • See which values were added, removed, or changed between two files.
 • Spacing and the order of keys don’t count as differences.
 
+MAKE IT YOURS
+• Choose from five themes, including High Contrast and Colorblind Safe, or make your own.
+• See color swatches, readable dates, and links beside the values.
+• Highlight what matters to you, such as errors in a log.
+
+AUTOMATE
+• Validate, format, compare, and change JSON in Shortcuts.
+
 PRIVATE
 Bracket collects nothing and never goes online. It has no accounts or ads, and it’s open source.
 

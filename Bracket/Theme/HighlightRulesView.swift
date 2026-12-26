@@ -142,14 +142,18 @@ private struct RuleEditor: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Keys", text: $rule.keys, prompt: Text("Any key"))
-                        .codeField()
+                    LabeledContent("Keys") {
+                        TextField("Keys", text: $rule.keys, prompt: Text("Any key"))
+                            .codeField()
+                    }
                     Picker("Value", selection: $rule.condition) {
                         ForEach(HighlightRule.Condition.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     if rule.condition.takesValue {
-                        TextField("Text or Number", text: $rule.value, prompt: Text(rule.condition == .equals ? "error, fatal" : ""))
-                            .codeField()
+                        LabeledContent("Text or Number") {
+                            TextField("Text or Number", text: $rule.value, prompt: Text(rule.condition == .equals ? "error, fatal" : ""))
+                                .codeField()
+                        }
                     }
                 } footer: {
                     Text(rule.condition.help)
@@ -158,12 +162,7 @@ private struct RuleEditor: View {
                 Section {
                     Picker("Show As", selection: $rule.effect) {
                         ForEach(HighlightRule.Effect.allCases, id: \.self) { effect in
-                            Label {
-                                Text(effect.title)
-                            } icon: {
-                                if let tint = effect.tint { Image(systemName: "circle.fill").foregroundStyle(Color(tint)) }
-                            }
-                            .tag(effect)
+                            Text(effect.title).tag(effect)
                         }
                     }
                     LabeledContent("Example") { EffectSample(effect: rule.effect) }
@@ -259,6 +258,8 @@ extension View {
     fileprivate func codeField() -> some View {
         autocorrectionDisabled()
             .monospaced()
+            .labelsHidden()
+            .multilineTextAlignment(.trailing)
             #if !os(macOS)
         .textInputAutocapitalization(.never)
             #endif

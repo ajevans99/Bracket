@@ -14,7 +14,7 @@ extension NSAttributedString.Key {
 /// paragraph's start.
 final class LineExtras: NSObject {
     struct Swatch {
-        /// The character it comes before, which has been moved over to make room.
+        /// The quotation mark it comes after, which has room added after it.
         var location: Int
         var color: PlatformColor
     }
@@ -135,7 +135,7 @@ final class ParagraphStyler {
             guard let fonts else { return }
             // Room for it, after the quotation mark.
             text.addAttribute(.kern, value: Self.swatchSide(fonts.regular) + 5, range: NSRange(location: value.location, length: 1))
-            extras.swatches.append(.init(location: value.location + 1, color: PlatformColor(color, opacity: opacity)))
+            extras.swatches.append(.init(location: value.location, color: PlatformColor(color, opacity: opacity)))
         case .date(let date, let hasTime)? where Appearance.shared.shows(.dates): dates.append(ReadableDate.text(date, hasTime: hasTime))
         case .link?:
             let inside = NSRange(location: value.location + 1, length: max(value.length - 2, 0))
@@ -228,7 +228,7 @@ struct ExtrasRenderer {
         let side = ParagraphStyler.swatchSide(font)
         for swatch in extras.swatches {
             guard let x = x(swatch.location) else { continue }
-            let rect = CGRect(x: x - side - 3, y: line.midY - side / 2, width: side, height: side)
+            let rect = CGRect(x: x + character + 2, y: line.midY - side / 2, width: side, height: side)
             let path = path(rect)
             swatch.color.setFill()
             path.fill()

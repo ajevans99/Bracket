@@ -11,3 +11,4 @@ and what follows. When a decision changes, add a record that replaces it.
 | [0004](0004-schemas-and-references.md) | Draft 2020-12 only, and never go online |
 | [0005](0005-one-app-on-every-platform.md) | One target for every platform, with AppKit and UIKit where they count |
 | [0006](0006-editing-schemas.md) | Edit the attached schema in place, and never overwrite a change made elsewhere |
+| [0007](0007-colors-and-meaning.md) | Red is for problems, color follows meaning, and a theme is a JSON file |

@@ -56,6 +56,35 @@ validate with them.
 References within a schema are followed. References to other files or the web aren't: Bracket never
 goes online, and says so instead of guessing.
 
+## Colors
+
+- **Themes.** Choose Bracket, High Contrast, Colorblind Safe, Monochrome, or Warm in Settings > Colors.
+  To make your own, customize one: change any color, and make any part bold or italic.
+- **Share a theme.** Themes are JSON files. Export one, edit it in Bracket, which marks mistakes as you
+  type, then choose JSON > Use as Theme.
+- **Recognized values.** Bracket shows a swatch beside a color such as `"#29ADB3"`, spells out dates
+  and timestamps, and underlines links. You can turn each off.
+- **From the schema.** Values that match the default are dimmed. Deprecated keys are crossed out, and
+  keys the schema doesn't list are underlined.
+- **Highlight rules** make values stand out, such as a `level` that's `error`. Add your own with JSON >
+  Highlight Rules…, for every document or only those that use a schema. There are starter sets for logs,
+  API responses, configuration, and translations.
+
+## Shortcuts
+
+Bracket adds these actions to the Shortcuts app. They take text or a file, and all but the last work
+without opening Bracket.
+
+| Action | Result |
+|---|---|
+| Validate JSON | Whether it's valid, and its problems with their paths. A schema is optional |
+| Get Value from JSON | The value at a path such as `items[2].price` |
+| Set Value in JSON | The same JSON with one value changed |
+| Format JSON | Formatted or minified JSON, with its keys sorted if you like |
+| Compare JSON | The values that were added, removed, or changed |
+| Draft Schema from JSON | A schema that describes the JSON |
+| New Document from Clipboard | Opens what you copied in a new document |
+
 ## Large files
 
 Bracket parses files off the main thread and builds rows only for what's on screen.

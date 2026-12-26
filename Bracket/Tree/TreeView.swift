@@ -234,8 +234,8 @@ private struct TreeRow: View {
             let look = Appearance.shared.theme[.key]
             let showsNotes = Appearance.shared.shows(.notes)
             Text(verbatim: key.count > 200 ? key.prefix(200) + "…" : key)
-                .fontWeight(look.bold ? .semibold : .medium)
                 .italic(look.italic || (showsNotes && notes.contains(.isUnknown)))
+                .fontWeight(look.bold ? .semibold : .medium)
                 .strikethrough(showsNotes && notes.contains(.isDeprecated))
                 .foregroundStyle(isEmphasized ? AnyShapeStyle(.white) : AnyShapeStyle(JSONPalette.color(isDim ? .punctuation : .key)))
         } else if node == JSONTree.root {

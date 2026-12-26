@@ -51,6 +51,7 @@ cd BracketCore && swift run -c release bracket-bench 100 --write /tmp/big.json
 | `Bracket/Document` | Reading and writing files |
 | `Bracket/Editor` | The text editor, on AppKit and UIKit |
 | `Bracket/Tree` | Rows for the tree and the read-only text view, on AppKit and UIKit |
+| `Bracket/Theme` | Themes, highlight rules, and what they apply to |
 | `Bracket/Schema`, `Compare`, `Palette`, `Inspector`, `Views` | The rest of the interface, in SwiftUI |
 | `Bracket/Platform` | What differs between AppKit and UIKit |
 | `Config` | Build settings. Change them here, not in the project file. |
