@@ -155,7 +155,7 @@ public struct SchemaDocument: Sendable {
         return described + current.filter { !described.contains($0) && tree.childCount($0) > 0 }
     }
 
-    private func step(_ component: JSONPath.Component, from schema: Node) -> [Node] {
+    func step(_ component: JSONPath.Component, from schema: Node) -> [Node] {
         switch component {
         case .key(let key):
             var result: [Node] = []
@@ -177,7 +177,7 @@ public struct SchemaDocument: Sendable {
     }
 
     /// `schemas` and all the schemas they apply to the same value.
-    private func applying(to schemas: [Node]) -> [Node] {
+    func applying(to schemas: [Node]) -> [Node] {
         var result: [Node] = []
         var pending = Array(schemas.reversed())
         while let current = pending.popLast() {

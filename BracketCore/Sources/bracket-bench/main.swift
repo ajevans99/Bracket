@@ -65,6 +65,7 @@ let formatted = try await time("Format") { try JSONFormatter(style: .pretty(.two
 _ = try await time("Compare with itself") { try JSONComparison(before: tree, after: tree).isIdentical }
 let draft = try await time("Draft a schema") { try SchemaDraft().make(from: tree) }
 let schema = SchemaDocument(tree: try JSONTree.parse(draft))
+_ = try await time("Notes from the schema") { try SchemaNotes(tree, schema: schema).nodes.count }
 let validator = try await time("Prepare the schema") { try await SchemaValidator(document: schema, checksFormats: true) }
 let report = try await time("Validate") { try await validator.validate(tree) }
 print(report.total, "problems")

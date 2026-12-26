@@ -2,7 +2,9 @@ import Foundation
 
 /// The kinds of text in JSON an editor colors.
 public enum JSONTokenKind: Sendable, Hashable {
-    case key, string, number, literal, punctuation, invalid
+    case key, string, number, boolean, null, punctuation, invalid
+    /// A backslash and what it escapes. Follows the key or string it's in.
+    case escape
 }
 
 public struct JSONToken: Sendable, Hashable {
@@ -29,12 +31,22 @@ public enum JSONHighlighter {
             switch unit {
             case _ where unit == 0x22 || (startsInString && start == 0):
                 if start > 0 || !startsInString { index += 1 }
-                while index < units.count, units[index] != 0x22, units[index] != 0x0A { index += units[index] == 0x5C ? 2 : 1 }
+                var escapes: [NSRange] = []
+                while index < units.count, units[index] != 0x22, units[index] != 0x0A {
+                    guard units[index] == 0x5C else {
+                        index += 1
+                        continue
+                    }
+                    let length = min(index + 1 < units.count && units[index + 1] == 0x75 ? 6 : 2, units.count - index)
+                    escapes.append(NSRange(location: index, length: length))
+                    index += 2
+                }
                 index = min(index + 1, units.count)
                 var next = index
                 while next < units.count, units[next] == 0x20 || units[next] == 0x09 { next += 1 }
                 let isKey = next < units.count && units[next] == 0x3A
                 tokens.append(JSONToken(kind: isKey ? .key : .string, range: NSRange(location: start, length: index - start)))
+                for range in escapes where NSMaxRange(range) <= index { tokens.append(JSONToken(kind: .escape, range: range)) }
             case 0x7B, 0x7D, 0x5B, 0x5D, 0x2C, 0x3A:
                 index += 1
                 tokens.append(JSONToken(kind: .punctuation, range: NSRange(location: start, length: 1)))
@@ -42,13 +54,49 @@ public enum JSONHighlighter {
                 while index < units.count, isWord(units[index]) { index += 1 }
                 let word = String(decoding: units[start..<index], as: UTF16.self)
                 let kind: JSONTokenKind =
-                    ["true", "false", "null"].contains(word) ? .literal : (0x30...0x39).contains(unit) || unit == 0x2D ? .number : .invalid
+                    switch word {
+                    case "true", "false": .boolean
+                    case "null": .null
+                    default: (0x30...0x39).contains(unit) || unit == 0x2D ? .number : .invalid
+                    }
                 tokens.append(JSONToken(kind: kind, range: NSRange(location: start, length: index - start)))
             default: index += 1
             }
         }
         return tokens
     }
+
+    /// Values in a line along with their keys. A value that starts in the line and isn't text, a
+    /// number, or the like has only its key here.
+    public static func members(of tokens: [JSONToken], in line: String) -> [JSONLineMember] {
+        let text = line as NSString
+        var members: [JSONLineMember] = []
+        var key: JSONToken?
+        for token in tokens {
+            switch token.kind {
+            case .escape: continue
+            case .key:
+                if let key { members.append(JSONLineMember(key: key.range)) }
+                key = token
+            case .string, .number, .boolean, .null:
+                members.append(JSONLineMember(key: key?.range, value: token.range, kind: token.kind))
+                key = nil
+            case .invalid, .punctuation:
+                guard let current = key, text.character(at: token.range.location) != 0x3A else { continue }
+                members.append(JSONLineMember(key: current.range))
+                key = nil
+            }
+        }
+        if let key { members.append(JSONLineMember(key: key.range)) }
+        return members
+    }
+}
+
+/// A key, a value, or both, in a line.
+public struct JSONLineMember: Sendable, Hashable {
+    public var key: NSRange?
+    public var value: NSRange?
+    public var kind: JSONTokenKind?
 }
 
 /// Where each line of an editor's text begins, in UTF-16 units, kept up to date as it's edited.

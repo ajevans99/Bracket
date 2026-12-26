@@ -23,6 +23,11 @@ public enum JSONText {
         return result + "\""
     }
 
+    /// The text a string literal stands for, given with its quotes.
+    public static func contents(ofLiteral literal: some StringProtocol) -> String {
+        unescaped(ArraySlice(literal.dropFirst().dropLast(literal.count > 1 && literal.hasSuffix("\"") ? 1 : 0).utf8))
+    }
+
     /// The text of a string literal's contents, between its quotes, with escapes resolved. A lone
     /// surrogate, which has no character, becomes `�`.
     static func unescaped(_ bytes: ArraySlice<UInt8>) -> String {

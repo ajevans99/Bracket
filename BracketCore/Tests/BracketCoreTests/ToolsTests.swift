@@ -192,11 +192,11 @@ struct EditorSupportTests {
     @Test func colorsALine() {
         let line = #"  "a\"b" : "x", 12.5e3 true nope"#
         let tokens = JSONHighlighter.tokens(in: line).filter { $0.kind != .punctuation }
-        #expect(tokens.map(\.kind) == [.key, .string, .number, .literal, .invalid])
+        #expect(tokens.map(\.kind) == [.key, .escape, .string, .number, .boolean, .invalid])
         #expect((line as NSString).substring(with: tokens[0].range) == #""a\"b""#)
     }
 
-    @Test(arguments: [(#"c\"d": "x", 1"#, [JSONTokenKind.key, .string, .number]), (#"", true"#, [.string, .literal]), ("no end", [.string])])
+    @Test(arguments: [(#"c\"d": "x", 1"#, [JSONTokenKind.key, .escape, .string, .number]), (#"", true"#, [.string, .boolean]), ("no end", [.string])])
     func colorsTheRestOfALineSplitInAString(rest: String, kinds: [JSONTokenKind]) {
         let tokens = JSONHighlighter.tokens(in: rest, startsInString: true).filter { $0.kind != .punctuation }
         #expect(tokens.map(\.kind) == kinds)
