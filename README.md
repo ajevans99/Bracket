@@ -6,11 +6,20 @@ A native JSON and JSON Schema app for Mac, iPhone, iPad, and Apple Vision Pro. O
 Bracket opens JSON files of any size as text or as a tree, edits and saves them, and checks them
 against a JSON Schema as you type. It's built with SwiftUI's 2027 document API and
 [swift-json-schema](https://github.com/ajevans99/swift-json-schema). It's a companion to
-[Tablet](https://github.com/ajevans99/Tablet), a SQLite browser.
+[Tablet](https://github.com/ajevans99/Tablet), a SQLite browser. [docs/decisions](docs/decisions/README.md)
+explains how it works and why.
 
-> **Status:** Version 1.0 is in testing, and there are no public downloads yet. To try it,
-> [build it from source](#build-run-and-test). [docs/decisions](docs/decisions/README.md) explains
-> how it works and why.
+## Install
+
+Bracket requires macOS 27 on a Mac with Apple silicon.
+
+- **Homebrew:** Run `brew install --cask ajevans99/tap/bracket`. To update, run
+  `brew upgrade --cask bracket`.
+- **Download** `Bracket-<version>.zip` from [Releases](https://github.com/ajevans99/Bracket/releases),
+  open it, and drag Bracket to Applications.
+
+Bracket for iPhone, iPad, and Apple Vision Pro isn't in the App Store yet. To try it,
+[build it from source](#build-run-and-test).
 
 ## Documents
 
