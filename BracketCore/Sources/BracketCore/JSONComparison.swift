@@ -250,7 +250,7 @@ extension JSONTree {
                 if isFraction { exponent -= 1 }
             } else {
                 let written = String(decoding: bytes[(index + 1)...], as: UTF8.self)
-                guard let value = Int(written), abs(value) < 1 << 40 else { return FNV.hash(bytes, seed: seed) }
+                guard let value = Int(written), value.magnitude < 1 << 40 else { return FNV.hash(bytes, seed: seed) }
                 exponent += value
                 break
             }
