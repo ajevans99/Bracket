@@ -135,11 +135,11 @@ public struct JSONTree: Sendable {
         guard kind(node) == .object else { return nil }
         let wanted = Array(key.utf8)
         var found: Node?
-        for child in children(node) where hasKey(child, wanted, key) { found = child }
+        for child in children(node) where hasKey(child, wanted) { found = child }
         return found
     }
 
-    private func hasKey(_ node: Node, _ utf8: [UInt8], _ key: String) -> Bool {
+    func hasKey(_ node: Node, _ utf8: [UInt8]) -> Bool {
         let record = records[node]
         if record.keyHasEscapes { return self.key(node).map { $0.utf8.elementsEqual(utf8) } ?? false }
         let start = Int(record.keyStart) + 1

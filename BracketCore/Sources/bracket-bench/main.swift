@@ -61,6 +61,7 @@ var rows = await time("First rows") { TreeRows(tree: tree) }
 _ = await time("Expand all") { rows.expandAll() }
 _ = try await time("Search") { try tree.search("customer 97").total }
 _ = try await time("Places") { try tree.places().count }
+_ = try await time("Summarize") { try DocumentSummary(tree).places.count }
 let formatted = try await time("Format") { try JSONFormatter(style: .pretty(.twoSpaces)).format(tree) }
 _ = try await time("Compare with itself") { try JSONComparison(before: tree, after: tree).isIdentical }
 let draft = try await time("Draft a schema") { try SchemaDraft().make(from: tree) }
@@ -71,6 +72,7 @@ let place = tree.range(tree.parent(tree.parent(last) ?? last) ?? last).upperBoun
 let typing = source.replacing(place..<place, with: ", \"")
 _ = await time("Suggest a key") { schema.suggestions(in: typing, at: place + 3)?.items.count }
 _ = try await time("Notes from the schema") { try SchemaNotes(tree, schema: schema).nodes.count }
+_ = try await time("Keys that aren't set") { try UnsetKeys(tree, schema: schema).count }
 let validator = try await time("Prepare the schema") { try await SchemaValidator(document: schema, checksFormats: true) }
 let report = try await time("Validate") { try await validator.validate(tree) }
 print(report.total, "problems")
