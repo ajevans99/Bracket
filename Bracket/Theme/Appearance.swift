@@ -147,6 +147,8 @@ extension PlatformColor {
     }
 
     /// A theme's color for light or dark, made stronger when Increase Contrast is on.
+    ///
+    /// SwiftUI asks which from other threads while it animates, so the closures can't be on the main actor.
     convenience init(theme style: ColorTheme.Style) {
         #if os(visionOS)
         // On glass there's no light or dark, and only pale colors can be read.
@@ -155,7 +157,7 @@ extension PlatformColor {
         let light = [PlatformColor(style.light), PlatformColor(style.light.strengthened(against: ThemeColor(0xFFFFFF), to: 7))]
         let dark = [PlatformColor(style.dark), PlatformColor(style.dark.strengthened(against: ThemeColor(0x26292C), to: 7))]
         #if os(macOS)
-        self.init(name: nil) { appearance in
+        self.init(name: nil) { @Sendable appearance in
             switch appearance.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
             case .darkAqua: dark[0]
             case .accessibilityHighContrastAqua: light[1]
@@ -164,7 +166,7 @@ extension PlatformColor {
             }
         }
         #else
-        self.init { traits in
+        self.init { @Sendable traits in
             (traits.userInterfaceStyle == .dark ? dark : light)[traits.accessibilityContrast == .high ? 1 : 0]
         }
         #endif

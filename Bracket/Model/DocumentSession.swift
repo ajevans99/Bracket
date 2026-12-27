@@ -478,7 +478,8 @@ final class DocumentSession {
 
     /// The parts of the attached schema that apply to a value, and the schema they're in.
     func schemas(for node: JSONTree.Node) -> (schema: SchemaDocument, applying: ApplyingSchemas)? {
-        guard let tree, let schema = attached?.document else { return nil }
+        // The inspector can still ask about a value that's gone, while it fades out.
+        guard let tree, node < tree.count, let schema = attached?.document else { return nil }
         // While the schema is being edited, what's known can be about the one before.
         let choices = choices.flatMap { $0.schema.tree.source == schema.tree.source ? $0 : nil }
         return (schema, schema.applying(at: tree.path(node), choices: choices))
