@@ -58,7 +58,7 @@ public struct JSONTree: Sendable {
     public func childCount(_ node: Node) -> Int { Int(records[node].childCount) }
     /// The node after `node` and everything in it.
     public func end(_ node: Node) -> Node { Int(records[node].next) }
-    public func parent(_ node: Node) -> Node? { node == Self.root ? nil : Int(records[node].parent) }
+    public func parent(_ node: Node) -> Node? { node == Self.root || records[node].parent == Record.none ? nil : Int(records[node].parent) }
     public func ordinal(_ node: Node) -> Int { Int(records[node].ordinal) }
 
     public func depth(_ node: Node) -> Int {
@@ -215,5 +215,37 @@ public struct JSONTree: Sendable {
     public func markedRange(_ node: Node) -> Range<Int> {
         guard kind(node).isContainer else { return range(node) }
         return keyRange(node) ?? range(node).lowerBound..<range(node).lowerBound + 1
+    }
+}
+
+extension JSONTree {
+    /// This document followed by others, as one tree with several roots.
+    ///
+    /// Values and places in this one stay what they were. The others come after it, each value `offset` later
+    /// than in its own tree.
+    func joined(with others: [JSONTree]) -> (tree: JSONTree, offsets: [Node]) {
+        guard !others.isEmpty else { return (self, []) }
+        var bytes = source.bytes
+        var records = records
+        bytes.reserveCapacity(others.reduce(bytes.count) { $0 + $1.source.count + 1 })
+        records.reserveCapacity(others.reduce(records.count) { $0 + $1.count })
+        var offsets: [Node] = []
+        for other in others {
+            bytes.append(0x0A)
+            let (start, first) = (UInt32(bytes.count), UInt32(records.count))
+            offsets.append(records.count)
+            bytes.append(contentsOf: other.source.bytes)
+            for (node, record) in other.records.enumerated() {
+                var record = record
+                record.start += start
+                record.end += start
+                if record.keyStart != Record.none { record.keyStart += start }
+                record.next += first
+                record.parent = node == Self.root ? Record.none : record.parent + first
+                records.append(record)
+            }
+        }
+        let depth = others.reduce(depth) { max($0, $1.depth) }
+        return (JSONTree(source: SourceText(utf8: bytes), records: records, duplicateKeys: duplicateKeys, depth: depth), offsets)
     }
 }

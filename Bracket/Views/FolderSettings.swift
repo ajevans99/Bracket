@@ -19,7 +19,7 @@ struct FolderSettings: View {
                 Button("Add Folder…") { isChoosing = true }
             } footer: {
                 Text(
-                    "Bracket reads the files in these folders to find schemas for your documents: the one a document names in $schema, or one with its name, such as “Order.schema.json” for “Order.json”."
+                    "Bracket reads the files in these folders to find schemas for your documents, and the files that schemas refer to. A document’s schema is the one it names in $schema, or one with its name, such as “Order.schema.json” for “Order.json”."
                 )
                 .settingsFooter()
             }

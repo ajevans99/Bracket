@@ -45,13 +45,13 @@ struct AttachedSchemaView: View {
                 Label("Couldn’t Read the Schema", systemImage: "exclamationmark.triangle")
             } actions: {
                 if schema.editor != nil { Button("Show Text") { session.schemaMode = .text } }
-                if schema.unavailable == nil { Button("Attach Another Schema…") { session.request(.schema) } }
+                if schema.unavailable == nil, schema === session.attached { Button("Attach Another Schema…") { session.request(.schema) } }
             }
         case .ready(let document):
             if session.schemaMode == .text {
-                TextReader(source: document.tree.source)
+                TextReader(source: document.main.source)
             } else if let outline = schema.outline {
-                SchemaOutlineView(outline: outline) { session.schemaMode = .text }
+                SchemaOutlineView(outline: outline, onDefinition: { session.goToDefinition() }, onEdit: { session.schemaMode = .text })
             }
         }
     }
@@ -66,7 +66,7 @@ private struct SchemaBanner: View {
     var body: some View {
         if let unavailable = schema.unavailable {
             banner(unavailableText(unavailable), isWarning: true, isWide: true) {
-                Button("Locate…") { session.request(.schema) }
+                if isAttached { Button("Locate…") { session.request(.schema) } }
                 if schema.text != nil { Button("Save Copy…") { session.savesDraft = true } }
             }
         } else if schema.conflict != nil {
@@ -81,9 +81,13 @@ private struct SchemaBanner: View {
         } else if let message = schema.message, session.schemaMode == .outline || schema.editor == nil {
             // In the text, what's wrong is marked where it is.
             banner("\(message)", isWarning: true) {}
+        } else if let address = schema.webAddress, let date = SchemaDownloads.shared.download(of: address)?.date {
+            banner("Downloaded from \(address.host() ?? "") on \(date.formatted(date: .abbreviated, time: .omitted)).", isWarning: false) {
+                Button("Download Again") { session.downloadAgain(address) }
+            }
         } else if schema.isReadOnly, !schema.isBuiltIn {
             banner("Bracket doesn’t have permission to change this file.", isWarning: false) {
-                Button("Attach Again…") { session.request(.schema) }
+                if isAttached { Button("Attach Again…") { session.request(.schema) } }
             }
         } else if schema.isDraft {
             banner(
@@ -94,6 +98,8 @@ private struct SchemaBanner: View {
             }
         }
     }
+
+    private var isAttached: Bool { schema === session.attached }
 
     private func unavailableText(_ message: String) -> LocalizedStringKey {
         if schema.hasUnsavedEdits { return "\(message) Your changes aren’t saved." }
@@ -138,6 +144,8 @@ private struct SchemaBanner: View {
 /// A schema as a list of what it describes: names, types and descriptions, opened as they're read.
 struct SchemaOutlineView: View {
     @Bindable var outline: SchemaOutlineModel
+    /// Goes to what the selection's reference leads to.
+    var onDefinition: (() -> Void)?
     /// Shows the selection in the text, for a schema that's edited here.
     var onEdit: (() -> Void)?
 
@@ -164,6 +172,12 @@ struct SchemaOutlineView: View {
                                 Button("Show in Text") {
                                     outline.selection = line.id
                                     onEdit()
+                                }
+                            }
+                            if let onDefinition, outline.schema.target(of: line.item.node) != nil {
+                                Button("Go to Definition") {
+                                    outline.selection = line.id
+                                    onDefinition()
                                 }
                             }
                             Button("Copy JSON Pointer") { Platform.copy(outline.schema.tree.path(line.item.node).pointer) }

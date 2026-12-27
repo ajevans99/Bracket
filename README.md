@@ -80,8 +80,21 @@ Bracket validates with JSON Schema Draft 2020-12, which it also assumes for a sc
 name a version. It shows schemas written for other versions as outlines, and says that it can't
 validate with them.
 
-References within a schema are followed. References to other files or the web aren't: Bracket never
-goes online, and says so instead of guessing.
+### Schemas in several files
+
+- **References to other files are followed**, and each file is listed under the schema in the sidebar. Select
+  one to read it or edit it. The document is checked again when any of them changes.
+- **Files are found by where they are, or by their `$id`.** When a schema calls itself
+  `https://example.com/order.json` and refers to `address.json`, Bracket uses the `address.json` beside it. If
+  Bracket can't read their folder, choose Allow Folder in the sidebar.
+- **Files on the web are downloaded when you ask.** The button says which site Bracket will connect to. It
+  downloads the schema, and any others it needs from the same site, and keeps a copy on your device. You can
+  remove copies in Settings > Downloads. If a document names a schema on the web in `$schema`, you can
+  download that the same way.
+- **Go to Definition** (⌃⌘J) shows what a `$ref` leads to, in whichever file it is. You can also ⌘-click
+  the reference.
+- **What can't be found is named**, and values that depend on it are listed as not checked. Everything else
+  still is.
 
 ## Colors
 
@@ -146,6 +159,7 @@ Some things have limits:
 | Jump To | ⌘K |
 | Show as text, tree, or outline | ⌘1, ⌘2, ⌘3 |
 | Find in text, or search the tree | ⌘F |
+| Go to Definition, in a schema | ⌃⌘J |
 | Next or previous problem | ⌘' or ⇧⌘' |
 | Validate | ⌘B |
 | Format | ⌃⇧I |
@@ -161,8 +175,11 @@ They also work with a keyboard connected to iPad, iPhone, or Apple Vision Pro.
 
 ## Privacy
 
-Bracket collects nothing and never goes online. On the Mac it runs in the App Sandbox without
-network access, and reads only the files you choose.
+Bracket collects nothing. It connects to the web only to download a schema when you choose Download, and
+only to the site the button names. Like any website, that site sees your IP address. Bracket sends nothing
+from your documents.
+
+On the Mac, Bracket runs in the App Sandbox and reads only the files and folders you choose.
 
 ## Requirements
 

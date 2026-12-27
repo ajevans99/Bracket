@@ -10,10 +10,11 @@ INFOPLIST_KEY_LSApplicationCategoryType = public.app-category.developer-tools
 INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO
 INFOPLIST_KEY_NSHumanReadableCopyright = Copyright © 2026 Bracket contributors. Released under the MIT License.
 
-// The Mac app is sandboxed and uses the hardened runtime. It opens only files people choose, and
-// has no network access: schemas that refer to others on the web aren't downloaded.
+// The Mac app is sandboxed and uses the hardened runtime. It opens only files people choose. It
+// connects to the web only to download a schema when someone asks for it: see SchemaDownloads.swift.
 ENABLE_APP_SANDBOX[sdk=macosx*] = YES
 ENABLE_USER_SELECTED_FILES[sdk=macosx*] = readwrite
+ENABLE_OUTGOING_NETWORK_CONNECTIONS[sdk=macosx*] = YES
 ENABLE_HARDENED_RUNTIME[sdk=macosx*] = YES
 // Adds what has no build setting: security-scoped bookmarks, so the schema attached to a document
 // can be read again the next time it's opened.

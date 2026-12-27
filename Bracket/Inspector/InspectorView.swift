@@ -389,6 +389,11 @@ private struct IssueSection: View {
                 Button(fix.title) { session.apply(fix) }
                     .linkButtonStyle()
             }
+            if let address = session.missingAddress(for: issue) {
+                Button("Download from \(address.host() ?? "")") { session.downloadSchemaFile(address) }
+                    .linkButtonStyle()
+                    .disabled(session.schemaFiles?.downloading.isEmpty == false)
+            }
             if let rule = issue.problem?.rule, !rule.isStandard, let text = ruleText(rule) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Rule")
@@ -403,7 +408,8 @@ private struct IssueSection: View {
 
     /// The rule as the schema has it, such as `"minimum": 1`.
     private func ruleText(_ rule: Problem.Rule) -> String? {
-        guard let tree = session.attached?.document?.tree, let node = tree.node(atPointer: rule.pointer) else { return nil }
+        guard let schema = session.attached?.document, let node = schema.node(of: rule) else { return nil }
+        let tree = schema.tree
         let value = JSONFormatter(style: .pretty(.twoSpaces)).string(tree, node: node)
         return "\"\(rule.keyword)\": " + (value.count > 600 ? value.prefix(600) + "…" : value)
     }
@@ -431,6 +437,7 @@ private struct RuleInspector: View {
                 }
                 RuleSections(schema: schema, node: line.item.node, isRequired: line.item.isRequired)
                 Section("Source") {
+                    if let part = schema.otherPart(of: line.item.node) { LabeledContent("File", value: part.name) }
                     CodeText(source)
                     CopyRow(title: String(localized: "JSON Pointer"), text: pointer)
                 }

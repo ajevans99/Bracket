@@ -154,9 +154,16 @@ extension SchemaDocument {
     /// The last part of what a schema's `$ref` names, such as `Address`.
     func referenceName(_ schema: Node) -> String? {
         guard let reference = keyword("$ref", in: schema).flatMap(tree.string) else { return nil }
-        if reference == "#" { return title ?? "this schema" }
-        let name = reference.split(whereSeparator: { $0 == "/" || $0 == "#" }).last.map(String.init)
-        return name?.removingPercentEncoding ?? name
+        if reference == "#" { return target(of: schema).flatMap({ keyword("title", in: $0) }).flatMap(tree.string) ?? "this schema" }
+        guard var name = reference.split(whereSeparator: { $0 == "/" || $0 == "#" }).last.map(String.init) else { return nil }
+        name = name.removingPercentEncoding ?? name
+        // A whole file goes by its name.
+        if !reference.contains("#") || reference.hasSuffix("#") {
+            for suffix in [".schema.json", ".jsonschema", ".json"] where name.count > suffix.count && name.hasSuffix(suffix) {
+                return String(name.dropLast(suffix.count))
+            }
+        }
+        return name
     }
 
     // MARK: Summaries

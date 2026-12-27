@@ -26,6 +26,14 @@ public enum SchemaFinder {
         return result.filter { $0.url.standardizedFileURL != document.standardizedFileURL }
     }
 
+    /// The address on the web that a document's `$schema` is, if it's one.
+    public static func webAddress(_ name: String) -> URL? {
+        guard !name.contains("json-schema.org/"), let url = URL(string: String(name.prefix { $0 != "#" })), SchemaLocator.isWeb(url),
+            url.host()?.isEmpty == false
+        else { return nil }
+        return url
+    }
+
     private static func named(_ name: String, in folder: URL) -> Candidate? {
         let address = String(name.prefix { $0 != "#" })
         // JSON Schema's own address means that the document is a schema.
@@ -36,7 +44,7 @@ public enum SchemaFinder {
                 guard ["", "localhost", nil].contains(url.host()) else { return nil }
                 return Candidate(url: url.standardizedFileURL, isNamed: true, id: nil)
             }
-            // Never downloaded. A file beside the document with that name and `$id` is the same schema.
+            // A file beside the document with that name and `$id` is the same schema.
             guard scheme == "http" || scheme == "https", !url.pathExtension.isEmpty else { return nil }
             return Candidate(url: folder.appending(path: url.lastPathComponent, directoryHint: .notDirectory), isNamed: true, id: address)
         }

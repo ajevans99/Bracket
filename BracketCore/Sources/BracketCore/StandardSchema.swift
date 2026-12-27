@@ -18,7 +18,7 @@ public enum StandardSchema {
     /// The file a rule is in.
     static func tree(for location: URL?) -> JSONTree? { location.flatMap { trees[$0.lastPathComponent] } }
 
-    private static let trees: [String: JSONTree] = {
+    static let trees: [String: JSONTree] = {
         let urls = Bundle.jsonSchemaResources.urls(forResourcesWithExtension: "json", subdirectory: nil) ?? []
         return Dictionary(
             urls.compactMap { url in

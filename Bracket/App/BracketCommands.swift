@@ -154,6 +154,9 @@ struct BracketCommands: Commands {
             Button("Jump To…") { session?.showPalette() }
                 .keyboardShortcut("k")
                 .disabled(session?.tree == nil)
+            Button("Go to Definition") { session?.goToDefinition() }
+                .keyboardShortcut("j", modifiers: [.command, .control])
+                .disabled(session?.isShowingSchema != true)
             Divider()
             Button("Next Problem") { session?.stepIssue(1) }
                 .keyboardShortcut("'")
@@ -202,6 +205,9 @@ struct DocumentMenu: View {
                 Button("Jump To…", systemImage: "arrow.turn.down.right") { session.showPalette() }
                     .disabled(session.tree == nil)
                 Button("Search…", systemImage: "magnifyingglass") { session.startSearch() }
+                if session.isShowingSchema {
+                    Button("Go to Definition", systemImage: "arrow.turn.right.down") { session.goToDefinition() }
+                }
                 if isCompact {
                     Button("Navigator", systemImage: "sidebar.left") { session.showsNavigator = true }
                 }

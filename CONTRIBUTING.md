@@ -64,5 +64,6 @@ cd BracketCore && swift run -c release bracket-bench 100 --write /tmp/big.json
 - Use the system's controls, materials, and sheets rather than drawing your own.
 - Check changes to the interface in light and dark mode, and on every platform they affect.
 - Write interface text in Apple's style: short, active, and specific.
-- Bracket doesn't go online. A change to that needs a decision record first.
+- Bracket goes online only to download a schema that someone asked for, in `SchemaDownloads.swift`. Anything
+  more needs a decision record first.
 - Record choices that are hard to reverse in [docs/decisions](docs/decisions/README.md).

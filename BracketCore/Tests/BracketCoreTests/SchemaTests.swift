@@ -37,7 +37,7 @@ struct ValidationTests {
         (#"{"not": {}}"#, "1", "Fits a schema it must not fit."),
         (#"{"oneOf": [{}, {}]}"#, "1", "Fits more than one of the allowed options. It must fit exactly one."),
         (#"{"anyOf": [{"type": "string"}, {"type": "null"}]}"#, "1", "Doesn’t fit any of the 2 allowed options."),
-        (#"{"$ref": "other.json"}"#, "1", "Couldn’t check this value, because “other.json” is in another document."),
+        (#"{"$ref": "other.json"}"#, "1", "Not checked. “other.json” can’t be found."),
     ])
     func explainsProblems(_ schema: String, _ json: String, _ message: String) async throws {
         #expect(try await validate(json, with: schema).map(\.message) == [message])
@@ -105,7 +105,7 @@ struct SchemaCheckTests {
             ])
         #expect(try await check(#"{"pattern": "["}"#) == ["/pattern This isn’t a valid regular expression."])
         #expect(try await check(##"{"$ref": "#/$defs/Nope"}"##) == ["/$ref “#/$defs/Nope” isn’t in this schema."])
-        #expect(try await check(#"{"$ref": "a.json"}"#) == ["/$ref “a.json” is in another document. Bracket doesn’t download schemas."])
+        #expect(try await check(#"{"$ref": "a.json"}"#) == ["/$ref “a.json” can’t be found."])
         #expect(try await check(#"{"$ref": "https://json-schema.org/draft/2020-12/schema"}"#) == [])
     }
 

@@ -7,13 +7,13 @@ import OrderedJSON
 struct ProblemTranslator {
     let instance: JSONTree
     /// The schema the document was checked with, or `nil` when checking a schema itself.
-    let schema: JSONTree?
+    let schema: SchemaDocument?
 
     private var problems: [Problem] = []
     private var total = 0
     private var resolver: PathResolver
 
-    init(instance: JSONTree, schema: JSONTree?) {
+    init(instance: JSONTree, schema: SchemaDocument?) {
         self.instance = instance
         self.schema = schema
         resolver = PathResolver(tree: instance)
@@ -134,25 +134,29 @@ struct ProblemTranslator {
         let rule = rule(of: error)
         let isUnwantedKey = error.keyword == "boolean" || rule.pointer.contains("/propertyNames")
         let range = isUnwantedKey ? instance.keyRange(node) ?? instance.markedRange(node) : instance.markedRange(node)
-        return Problem(id: 0, message: message, node: node, path: instance.path(node), range: range, rule: rule)
+        let isUnchecked = ["$ref", "$dynamicRef"].contains(error.keyword) && (error.errors ?? []).isEmpty
+        return Problem(id: 0, message: message, node: node, path: instance.path(node), range: range, rule: rule, isUnchecked: isUnchecked)
     }
 
     private func rule(of error: ValidationError) -> Problem.Rule {
         let fragment = error.absoluteKeywordLocation?.fragment(percentEncoded: false)
-        let isStandard = schema == nil || error.absoluteKeywordLocation?.host() == "json-schema.org"
+        let resource = error.absoluteKeywordLocation.map { String($0.absoluteString.prefix { $0 != "#" }) }
+        // A schema can refer to JSON Schema's own without having it among its files.
+        let isStandard = schema.map { $0.node(atPointer: "", in: resource) == nil && error.absoluteKeywordLocation?.host() == "json-schema.org" } ?? true
         return Problem.Rule(
             keyword: error.keyword == "boolean" ? error.keywordLocation.jsonPointerString.split(separator: "/").last.map(String.init) ?? "" : error.keyword,
             pointer: fragment ?? error.keywordLocation.jsonPointerString,
-            resource: isStandard ? error.absoluteKeywordLocation.map { String($0.absoluteString.prefix { $0 != "#" }) } : nil, isStandard: isStandard)
+            resource: isStandard ? resource : resource.flatMap { schema?.isMain($0) == true ? nil : $0 }, isStandard: isStandard)
     }
 
     /// The value the failed keyword has in its schema.
     private func ruleValue(_ error: ValidationError) -> (tree: JSONTree, node: JSONTree.Node)? {
         let rule = rule(of: error)
-        guard let tree = rule.isStandard ? StandardSchema.tree(for: error.absoluteKeywordLocation) : schema,
-            let node = tree.node(atPointer: rule.pointer)
-        else { return nil }
-        return (tree, node)
+        if rule.isStandard {
+            guard let tree = StandardSchema.tree(for: error.absoluteKeywordLocation), let node = tree.node(atPointer: rule.pointer) else { return nil }
+            return (tree, node)
+        }
+        return schema.flatMap { schema in schema.node(of: rule).map { (schema.tree, $0) } }
     }
 
     // MARK: Words
@@ -219,8 +223,8 @@ struct ProblemTranslator {
             let isItem = ["items", "unevaluatedItems", "additionalItems"].contains(rule(of: error).keyword)
             return isItem ? "Has more items than allowed." : "“\(name)” isn’t an allowed key."
         case "$ref", "$dynamicRef":
-            let reference = value.flatMap { $0.tree.string($0.node) } ?? ""
-            return "Couldn’t check this value, because “\(reference)” is in another document."
+            guard let schema, let value, let reference = schema.unresolvedReference(at: value.node) else { break }
+            return "Not checked. " + schema.explanation(of: reference, isShort: true)
         default: break
         }
         return error.message.isEmpty ? "Doesn’t follow the “\(error.keyword)” rule." : error.message + (error.message.hasSuffix(".") ? "" : ".")

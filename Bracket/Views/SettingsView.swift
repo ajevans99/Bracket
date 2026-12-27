@@ -71,6 +71,10 @@ struct SettingsView: View {
                 FolderSettings()
                     .frame(height: 320)
             }
+            Tab("Downloads", systemImage: "arrow.down.circle") {
+                DownloadSettings()
+                    .frame(height: 320)
+            }
         }
         .frame(width: 480)
     }
@@ -89,6 +93,7 @@ struct SettingsSheet: View {
                     NavigationLink("Colors") { page(AppearanceSettings(), "Colors") }
                     NavigationLink("Highlight Rules") { page(HighlightRulesView(session: session), "Highlight Rules") }
                     NavigationLink("Folders") { page(FolderSettings(), "Folders") }
+                    NavigationLink("Downloads") { page(DownloadSettings(), "Downloads") }
                 }
                 SettingsSections()
                 Section("About") {

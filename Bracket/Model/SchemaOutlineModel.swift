@@ -13,6 +13,17 @@ final class SchemaOutlineModel {
         var id: String { item.id }
     }
 
+    /// Where a line is in the text's structure.
+    private struct Place: Hashable {
+        var file: URL
+        var path: JSONPath
+
+        init(_ node: JSONTree.Node, in schema: SchemaDocument) {
+            file = schema.parts[schema.place(of: node).part].address
+            path = schema.tree.path(node)
+        }
+    }
+
     private(set) var schema: SchemaDocument
     private(set) var lines: [Line] = []
     private(set) var expanded: Set<String> = [""]
@@ -30,19 +41,19 @@ final class SchemaOutlineModel {
     /// The schema was edited or changed on disk. Lines are known by where they are in the text's
     /// structure, so most stay open.
     func update(_ schema: SchemaDocument) {
-        let pointer = selectedLine.map { self.schema.tree.path($0.item.node).components.map(\.token) }
-        let openPlaces = Set(lines.filter { expanded.contains($0.id) }.map { self.schema.tree.path($0.item.node) })
+        let selected = selectedLine.map { Place($0.item.node, in: self.schema) }
+        let openPlaces = Set(lines.filter { expanded.contains($0.id) }.map { Place($0.item.node, in: self.schema) })
         self.schema = schema
         expanded = [""]
         rebuild()
         // Opens level by level, because lines appear as their containers open.
         for _ in 0..<16 {
-            let more = lines.filter { $0.isExpandable && !expanded.contains($0.id) && openPlaces.contains(schema.tree.path($0.item.node)) }
+            let more = lines.filter { $0.isExpandable && !expanded.contains($0.id) && openPlaces.contains(Place($0.item.node, in: schema)) }
             guard !more.isEmpty else { break }
             expanded.formUnion(more.map(\.id))
             rebuild()
         }
-        selection = pointer.flatMap { schema.tree.node(atTokens: $0) }.flatMap { node in lines.first { $0.item.node == node }?.id }
+        selection = selected.flatMap { selected in lines.first { Place($0.item.node, in: schema) == selected }?.id }
     }
 
     func toggle(_ id: String) {

@@ -8,6 +8,8 @@ nonisolated enum SchemaSearch: Sendable, Equatable {
     case needsFolder(URL)
     /// The document names a file that isn't there.
     case absent(URL)
+    /// It's on the web, and wasn't downloaded.
+    case web(URL)
     case nothing
 
     @concurrent
@@ -30,7 +32,8 @@ nonisolated enum SchemaSearch: Sendable, Equatable {
             #endif
             return .absent(url)
         }
-        return .nothing
+        guard let address = name.flatMap(SchemaFinder.webAddress) else { return .nothing }
+        return SchemaDownloads.shared.download(of: address).map { .found($0.file) } ?? .web(address)
     }
 
     private static func id(of schema: URL) -> String? {

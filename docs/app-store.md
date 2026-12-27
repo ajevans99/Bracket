@@ -43,6 +43,7 @@ CHECK WITH A SCHEMA
 • Select a problem to go to the value and the rule it broke.
 • Read a schema as an outline, with its types and descriptions.
 • Check the schema itself, or draft one from a sample document.
+• Use schemas that are split into several files, or download them from the web.
 
 COMPARE
 • See which values were added, removed, or changed between two files.
@@ -57,7 +58,7 @@ AUTOMATE
 • Validate, format, compare, and change JSON in Shortcuts.
 
 PRIVATE
-Bracket collects nothing and never goes online. It has no accounts or ads, and it’s open source.
+Bracket collects nothing, and has no accounts or ads. It goes online only when you choose to download a schema. It’s open source.
 
 Bracket validates with JSON Schema Draft 2020-12. It shows schemas written for other versions as outlines.
 ```
@@ -65,6 +66,8 @@ Bracket validates with JSON Schema Draft 2020-12. It shows schemas written for o
 ## App privacy
 
 Answer **No, we do not collect data from this app**. The privacy label then says Data Not Collected.
+Downloading a schema someone chose doesn’t change that: nothing is sent to us, and nothing from their
+documents is sent to anyone.
 
 ## Age rating and content rights
 
@@ -73,14 +76,14 @@ Answer No or None to everything, which gives a rating of 4+. For content rights,
 ## Export compliance
 
 The builds set `ITSAppUsesNonExemptEncryption` to `NO`, so App Store Connect doesn’t ask. Bracket
-uses no encryption.
+uses only the system’s HTTPS, which is exempt, to download schemas.
 
 ## Review notes
 
 Use a contact name and phone number you can answer. No sign-in is needed.
 
 ```text
-Bracket is an editor for JSON files. No account is needed, and the app makes no network connections.
+Bracket is an editor for JSON files. No account is needed. The app connects to the web only when someone chooses Download beside a JSON Schema in the sidebar, and only to the site named there.
 
 To try it without a file of your own:
 • Mac: click Open Sample in the welcome window.

@@ -555,7 +555,7 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         }
     }
 
-    /// ⌘-click opens a link, like in other editors.
+    /// ⌘-click opens a link, or goes to what a reference leads to, like in other editors.
     override func mouseDown(with event: NSEvent) {
         popover.close()
         model?.dismissSuggestions()
@@ -563,28 +563,46 @@ final class EditorNSTextView: NSTextView, EditorTextView {
             model?.toggleFold(at: fold)
             return
         }
-        if event.modifierFlags.contains(.command), let url = link(at: event) {
+        if event.modifierFlags.contains(.command), let place = reference(at: event) {
+            model?.source?.follow(place)
+        } else if event.modifierFlags.contains(.command), let url = link(at: event) {
             Platform.open(url)
         } else {
             super.mouseDown(with: event)
         }
     }
 
+    private func location(at event: NSEvent) -> Int { characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)) }
+
+    private func reference(at event: NSEvent) -> Int? {
+        let location = location(at: event)
+        return model?.source?.isReference(location) == true ? location : nil
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event)
-        guard let menu, let url = link(at: event) else { return menu }
-        let item = NSMenuItem(title: String(localized: "Open Link"), action: #selector(openLink), keyEquivalent: "")
-        item.target = self
-        item.representedObject = url
-        menu.insertItem(item, at: 0)
-        menu.insertItem(.separator(), at: 1)
+        guard let menu else { return nil }
+        var items: [NSMenuItem] = []
+        if let place = reference(at: event) {
+            items.append(NSMenuItem(title: String(localized: "Go to Definition"), action: #selector(followReference), keyEquivalent: ""))
+            items[0].representedObject = place
+        }
+        if let url = link(at: event) {
+            items.append(NSMenuItem(title: String(localized: "Open Link"), action: #selector(openLink), keyEquivalent: ""))
+            items[items.count - 1].representedObject = url
+        }
+        guard !items.isEmpty else { return menu }
+        for item in items { item.target = self }
+        for item in (items + [.separator()]).reversed() { menu.insertItem(item, at: 0) }
         return menu
     }
+
+    @objc private func followReference(_ item: NSMenuItem) { if let place = item.representedObject as? Int { model?.source?.follow(place) } }
 
     @objc private func openLink(_ item: NSMenuItem) { if let url = item.representedObject as? URL { Platform.open(url) } }
 
     private func link(at event: NSEvent) -> URL? {
-        LinkFinder.link(in: string as NSString, at: characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)))
+        LinkFinder.link(in: string as NSString, at: location(at: event))
     }
 
     func startFind() {

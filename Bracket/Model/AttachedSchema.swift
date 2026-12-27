@@ -21,6 +21,10 @@ final class AttachedSchema: Identifiable {
     private(set) var url: URL?
     let isBuiltIn: Bool
     private(set) var name: String
+    /// Where a schema that was downloaded came from.
+    private(set) var webAddress: URL?
+    /// The other files it's in. Not for a schema that comes with Bracket.
+    let files = SchemaFiles()
     /// How the document finds the file again. `nil` for one that isn't remembered.
     private(set) var link: DocumentRecord.SchemaLink?
     /// Says that the file is gone, or can't be read. Until it's back, what was last read is used.
@@ -50,6 +54,9 @@ final class AttachedSchema: Identifiable {
     @ObservationIgnored var onChange: (() -> Void)?
     /// Called when the file goes missing.
     @ObservationIgnored var onLoss: (() -> Void)?
+    /// Whether there's a reference at a place in its text, and going to what one leads to.
+    @ObservationIgnored var isReference: (Int) -> Bool = { _ in false }
+    @ObservationIgnored var follow: (Int) -> Void = { _ in }
     /// The document that remembers it.
     @ObservationIgnored var documentURL: URL? {
         didSet {
@@ -65,6 +72,8 @@ final class AttachedSchema: Identifiable {
     /// Counts edits, to tell whether what was saved is the latest.
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var savedRevision = 0
+    @ObservationIgnored private var analyzedRevision = -1
+    @ObservationIgnored private var waitingReveal: JSONTree.Node?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var analysis: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
@@ -93,7 +102,10 @@ final class AttachedSchema: Identifiable {
     private init(file url: URL) {
         self.url = url
         isBuiltIn = false
-        name = url.lastPathComponent
+        let download = SchemaDownloads.shared.download(at: url)
+        webAddress = download?.address
+        name = download?.name ?? url.lastPathComponent
+        files.onChange = { [weak self] in self?.revalidate() }
         if url.startAccessingSecurityScopedResource() { accessed = url }
         watch()
         #if os(macOS)
@@ -106,6 +118,9 @@ final class AttachedSchema: Identifiable {
         }
     }
 
+    /// One of the files that another schema is in.
+    convenience init(part url: URL) { self.init(file: url) }
+
     /// - Parameter isEdited: Whether someone has worked on the draft since Bracket made it.
     init(draft: String, name: String, isEdited: Bool = false) {
         url = nil
@@ -113,6 +128,7 @@ final class AttachedSchema: Identifiable {
         self.name = name
         self.draft = SourceText(draft)
         self.isEdited = isEdited
+        files.onChange = { [weak self] in self?.revalidate() }
     }
 
     /// A schema that comes with Bracket, to read and not change.
@@ -142,7 +158,7 @@ final class AttachedSchema: Identifiable {
     }
 
     /// The text as it is now.
-    var text: String? { editor?.text ?? document?.tree.source.string }
+    var text: String? { editor?.text ?? document?.main.source.string }
 
     // MARK: Reading
 
@@ -174,7 +190,9 @@ final class AttachedSchema: Identifiable {
                 onChange?()
             case .success(let contents):
                 encoding = contents.encoding
-                isReadOnly = !contents.isWritable
+                isReadOnly = !contents.isWritable || webAddress != nil
+                // It's another file in the same place, which the watcher doesn't know of.
+                if unavailable != nil { watch() }
                 unavailable = nil
                 // The file may have been replaced, and then the old bookmark can't follow it.
                 refreshLink()
@@ -214,7 +232,7 @@ final class AttachedSchema: Identifiable {
 
     private func follow(to new: URL, isWatched: Bool = false) {
         url = new
-        name = new.lastPathComponent
+        name = SchemaDownloads.shared.download(at: new)?.name ?? new.lastPathComponent
         if new.startAccessingSecurityScopedResource() {
             accessed?.stopAccessingSecurityScopedResource()
             accessed = new
@@ -294,10 +312,27 @@ final class AttachedSchema: Identifiable {
             editor.source = EditorSource(
                 schema: { [weak self] in self?.document?.dialect.isSupported == false || self?.isReadOnly == true ? nil : .standard },
                 fixes: { [weak self] in self?.fixes(for: $0) ?? [] },
-                apply: { [weak self] in self?.apply($0) })
+                apply: { [weak self] in self?.apply($0) },
+                isReference: { [weak self] in self?.isReference($0) == true },
+                follow: { [weak self] in self?.follow($0) })
             self.editor = editor
         }
         analyze(canEdit ? nil : text)
+    }
+
+    /// Whether ``document`` is of the text as it is now.
+    var isCurrent: Bool { syntaxError == nil && document != nil && analyzedRevision == revision }
+
+    /// Shows a place in the schema, in its outline and its text. Before it's been read, once it has.
+    func reveal(_ node: JSONTree.Node) {
+        guard let document, let outline, isCurrent else {
+            waitingReveal = node
+            return
+        }
+        guard node < document.main.count else { return }
+        outline.reveal(node)
+        let start = document.main.memberRange(node).lowerBound
+        editor?.show(document.main.source.utf16Range(of: start..<document.main.range(node).upperBound), selects: false)
     }
 
     /// Drafts it again, replacing any edits.
@@ -314,7 +349,7 @@ final class AttachedSchema: Identifiable {
     }
 
     /// Prepares the validator again, for a setting that changed.
-    func revalidate() { analyze(editor == nil ? document?.tree.source : nil) }
+    func revalidate() { analyze(editor == nil ? document?.main.source : nil) }
 
     /// - Parameter text: `nil` for the editor's.
     private func analyze(_ text: SourceText? = nil, delay: Duration = .zero) {
@@ -322,6 +357,7 @@ final class AttachedSchema: Identifiable {
         let checksFormats = Preferences.checksFormats
         analysis = Task {
             if delay > .zero { guard (try? await Task.sleep(for: delay)) != nil else { return } }
+            let revision = revision
             guard let text = text ?? editor.map({ SourceText($0.text) }) else { return }
             let result = await Self.parse(text)
             guard let result, !Task.isCancelled else { return }
@@ -332,7 +368,8 @@ final class AttachedSchema: Identifiable {
                 syntaxError = message
                 if document == nil { state = .failed(message) }
                 return
-            case .success(let document):
+            case .success(let tree):
+                guard let document = try? await files.collect(part(tree)), !Task.isCancelled else { return }
                 let problems = (try? await SchemaValidator.check(document))?.problems ?? []
                 var prepared: SchemaValidator?
                 var failure: SchemaValidator.Failure?
@@ -348,15 +385,29 @@ final class AttachedSchema: Identifiable {
                     return
                 }
                 guard !Task.isCancelled else { return }
-                editor?.setStructure(document.tree)
+                files.adopt(document)
+                editor?.setStructure(document.main)
                 editor?.setMarks(problems.map { EditorMark(range: text.utf16Range(of: $0.range), severity: .error, message: $0.message, problem: $0) })
                 (validator, self.failure, syntaxError) = (prepared, failure, nil)
                 state = .ready(document)
+                analyzedRevision = revision
                 keepCopy()
                 if let outline { outline.update(document) } else { outline = SchemaOutlineModel(document) }
+                if let node = waitingReveal {
+                    waitingReveal = nil
+                    reveal(node)
+                }
                 onChange?()
             }
         }
+    }
+
+    /// The schema's own file, for finding the others by.
+    private func part(_ tree: JSONTree) -> SchemaPart {
+        if let webAddress { return SchemaPart(address: webAddress, file: url, isDownloaded: true, tree: tree) }
+        // A draft goes by where it would be saved, so it can refer to files that are there.
+        let file = url ?? (isBuiltIn ? nil : documentURL?.deletingLastPathComponent().appending(path: name, directoryHint: .notDirectory))
+        return SchemaPart(address: file?.standardizedFileURL ?? SchemaPart.unnamed, file: file, tree: tree)
     }
 
     // MARK: Editing
@@ -380,7 +431,7 @@ final class AttachedSchema: Identifiable {
     }
 
     private func fixes(for problem: Problem) -> [Fix] {
-        guard !isReadOnly, let editor, let tree = document?.tree, tree.source == SourceText(editor.text) else { return [] }
+        guard !isReadOnly, let editor, let tree = document?.main, tree.source == SourceText(editor.text) else { return [] }
         return Fixer.fixes(for: problem, in: tree, schema: nil, indent: Preferences.indent)
     }
 
@@ -497,6 +548,7 @@ final class AttachedSchema: Identifiable {
         reading?.cancel()
         pause?.cancel()
         (onChange, onLoss) = (nil, nil)
+        files.close()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         if isDetaching { documentURL = nil }
@@ -561,9 +613,9 @@ final class AttachedSchema: Identifiable {
     }
 
     @concurrent
-    private static func parse(_ text: SourceText) async -> Result<SchemaDocument, JSONSyntaxError>? {
+    private static func parse(_ text: SourceText) async -> Result<JSONTree, JSONSyntaxError>? {
         do {
-            return .success(SchemaDocument(tree: try JSONTree.parse(text)))
+            return .success(try JSONTree.parse(text))
         } catch let error as JSONSyntaxError {
             return .failure(error)
         } catch {

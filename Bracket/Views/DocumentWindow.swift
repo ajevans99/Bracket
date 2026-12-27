@@ -120,7 +120,7 @@ struct SessionView: View {
 
     #if !os(macOS)
     /// Says when it's the schema that's showing rather than the document.
-    private var schemaName: String { session.subject == .schema ? session.attached?.name ?? "" : "" }
+    private var schemaName: String { session.subject == .schema ? session.shownSchema?.name ?? "" : "" }
     #endif
 
     private var detail: some View {
@@ -184,7 +184,7 @@ struct SessionView: View {
             }
             #endif
         }
-        if isCompact, session.subject == .schema, session.schemaMode == .outline, session.attached?.editor != nil {
+        if isCompact, session.subject == .schema, session.schemaMode == .outline, session.shownSchema?.editor != nil {
             ToolbarItem(placement: .primaryAction) {
                 Button("Edit", systemImage: "pencil") { session.schemaMode = .text }
             }
@@ -233,7 +233,7 @@ struct SessionView: View {
 
     #if os(macOS)
     private var subtitle: String {
-        if session.subject == .schema, let schema = session.attached { return schema.name }
+        if session.subject == .schema, let schema = session.shownSchema { return schema.name }
         return session.analysis.source.count.formatted(.byteCount(style: .file))
     }
     #endif
@@ -291,17 +291,21 @@ private struct DocumentContent: View {
                         .accessibilityHidden(!showsEditor)
                 }
                 if let schema = session.attached, session.subject == .schema || openedSchema == schema.id {
-                    let isShowing = session.subject == .schema
+                    let isShowing = session.subject == .schema && session.related == nil
                     AttachedSchemaView(session: session, schema: schema, isCompact: isCompact, isShowing: isShowing)
                         .opacity(isShowing ? 1 : 0)
                         .allowsHitTesting(isShowing)
+                        .id(schema.id)
+                }
+                if session.subject == .schema, let schema = session.related {
+                    AttachedSchemaView(session: session, schema: schema, isCompact: isCompact, isShowing: true)
                         .id(schema.id)
                 }
                 if session.subject == .document {
                     switch session.mode {
                     case .text: if session.isReadOnlyText { TextReader(source: session.analysis.source) }
                     case .tree: TreeView(session: session)
-                    case .outline: if let outline = session.outline { SchemaOutlineView(outline: outline) }
+                    case .outline: if let outline = session.outline { SchemaOutlineView(outline: outline, onDefinition: { session.goToDefinition() }) }
                     }
                 }
             }
@@ -488,10 +492,10 @@ struct FileChooser: ViewModifier {
             .background {
                 Color.clear
                     .fileExporter(
-                        isPresented: isSavingDraft, item: session.attached?.text.map(SchemaFile.init), contentTypes: [.json],
-                        defaultFilename: session.attached?.name
+                        isPresented: isSavingDraft, item: session.shownSchema?.text.map(SchemaFile.init), contentTypes: [.json],
+                        defaultFilename: session.shownSchema?.name
                     ) { result in
-                        guard case .success(let url) = result else { return }
+                        guard case .success(let url) = result, session.related == nil else { return }
                         session.attachSchema(at: url)
                     }
                     .fileExporterFilenameLabel("Save As:")
@@ -544,8 +548,11 @@ struct FileChooser: ViewModifier {
 
     /// Where the panel starts.
     private var folder: URL? {
-        if case .folder(let file) = session.lastFileRequest { file.deletingLastPathComponent() } else { nil }
+        guard case .folder(let file) = session.lastFileRequest else { return nil }
+        return isForParts(file) ? session.schemaFiles?.folderToAllow : file.deletingLastPathComponent()
     }
+
+    private func isForParts(_ file: URL) -> Bool { session.schemaFiles?.blocked.contains(file) == true }
 
     private var message: Text {
         switch session.lastFileRequest {
@@ -554,8 +561,11 @@ struct FileChooser: ViewModifier {
             if let named = session.namedSchema { return Text("Choose a schema for “\(session.fileName)”. It names “\(named)”.") }
             return Text("Choose a schema to validate “\(session.fileName)” with.")
         case .comparison: return Text("Choose a file to compare with “\(session.fileName)”.")
+        case .folder(let file) where isForParts(file):
+            return Text("Choose the folder that has “\(file.lastPathComponent)” and the schema’s other files in it, so Bracket can read them.")
         case .folder(let file):
-            return Text("Choose the folder “\(file.lastPathComponent)” is in. Bracket can then read the files there, to find schemas for your documents.")
+            return Text(
+                "Choose the folder “\(file.lastPathComponent)” is in. Bracket can then read the files there, to find schemas for your documents.")
         }
     }
 

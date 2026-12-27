@@ -1,5 +1,7 @@
 # 0004: Schemas and references
 
+> [0012](0012-schemas-in-several-files.md) replaces what this says about references to other documents.
+
 ## Context
 
 Many published schemas are written for Draft 7 or earlier, and many refer to schemas on the web.

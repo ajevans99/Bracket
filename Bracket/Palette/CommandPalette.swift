@@ -221,7 +221,7 @@ enum PaletteSearch {
                 ["properties", "$defs", "definitions", "patternProperties"].contains(holder)
             else { return nil }
             let isDefinition = holder == "$defs" || holder == "definitions"
-            let pointer = schema.tree.path(node).pointer
+            let pointer = (schema.otherPart(of: node).map { $0.name + "#" } ?? "") + schema.tree.path(node).pointer
             return (
                 name, pointer,
                 PaletteItem(

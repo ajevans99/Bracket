@@ -141,9 +141,17 @@ struct CodeEditor: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let url = LinkFinder.link(in: textView.textStorage.string as NSString, at: range.location) else { return nil }
-            let open = UIAction(title: String(localized: "Open Link"), image: UIImage(systemName: "safari")) { _ in Platform.open(url) }
-            return UIMenu(children: [open] + suggestedActions)
+            var actions: [UIMenuElement] = []
+            if model.source?.isReference(range.location) == true {
+                actions.append(
+                    UIAction(title: String(localized: "Go to Definition"), image: UIImage(systemName: "arrow.turn.right.down")) { [model] _ in
+                        model.source?.follow(range.location)
+                    })
+            }
+            if let url = LinkFinder.link(in: textView.textStorage.string as NSString, at: range.location) {
+                actions.append(UIAction(title: String(localized: "Open Link"), image: UIImage(systemName: "safari")) { _ in Platform.open(url) })
+            }
+            return actions.isEmpty ? nil : UIMenu(children: actions + suggestedActions)
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {

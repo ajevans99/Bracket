@@ -31,17 +31,26 @@ public struct ApplyingSchemas: Sendable, Hashable {
 ///
 /// A keyword the validator doesn't know becomes an annotation wherever its schema applies. This one's
 /// value is the choice's place in the schema's tree.
-enum ChoiceMarker {
+struct ChoiceMarker {
     static let keyword = "bracket:choice"
+    private let tree: JSONTree
+    private let choices: Set<JSONTree.Node>
+    private let conditions: Set<JSONTree.Node>
 
-    static func schemaValue(_ document: SchemaDocument) -> JSONValue {
-        let choices = Set(document.choices)
-        guard !choices.isEmpty || !document.conditionsWithoutElse.isEmpty else { return document.tree.jsonValue() }
-        let conditions = Set(document.conditionsWithoutElse)
-        return document.tree.jsonValue(JSONTree.root) { node, object in
-            if choices.contains(node) { object[JSONKey(keyword)] = .string(String(node)) }
+    init(_ document: SchemaDocument) {
+        tree = document.tree
+        choices = Set(document.choices)
+        conditions = Set(document.conditionsWithoutElse)
+    }
+
+    func value(of node: JSONTree.Node) -> JSONValue {
+        tree.jsonValue(node) { node, object in
+            // It's about schemas that name this one in `$schema`, and not about this one. swift-json-schema
+            // applies it here too, and then refuses vocabularies it doesn't know and skips keywords.
+            object["$vocabulary"] = nil
+            if choices.contains(node) { object[JSONKey(Self.keyword)] = .string(String(node)) }
             // That `if` failed is also worth knowing: it means `then` doesn't apply.
-            if conditions.contains(node) { object["else"] = .object([JSONKey(keyword): .string(String(node))]) }
+            if conditions.contains(node) { object["else"] = .object([JSONKey(Self.keyword): .string(String(node))]) }
         }
     }
 }

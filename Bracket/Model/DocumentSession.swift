@@ -35,6 +35,8 @@ final class DocumentSession {
     enum SchemaSuggestion: Equatable {
         /// It can be used if Bracket can read the folder it's in.
         case allowFolder(of: URL)
+        /// It's on the web, and wasn't downloaded.
+        case download(URL)
         case absent(String)
     }
 
@@ -66,7 +68,13 @@ final class DocumentSession {
     // MARK: What's shown
 
     var mode: Mode { didSet { if mode != oldValue { modeChanged(from: oldValue) } } }
-    var subject = Subject.document { didSet { if subject != oldValue { leaveSchemaText() } } }
+    var subject = Subject.document {
+        didSet {
+            guard subject != oldValue else { return }
+            leaveSchemaText(shownSchema)
+            if subject == .document { related = nil }
+        }
+    }
     /// How the attached schema shows: as an outline, or as text to edit.
     var schemaMode = Mode.outline { didSet { if schemaMode != oldValue { schemaModeChanged() } } }
     var showsInspector = false { didSet { if showsInspector != oldValue { rememberSoon() } } }
@@ -106,6 +114,13 @@ final class DocumentSession {
 
     private(set) var attached: AttachedSchema?
     private(set) var suggestion: SchemaSuggestion?
+    var isDownloadingSchema = false
+    /// The other files that the document is in, when it's a schema.
+    let ownFiles = SchemaFiles()
+    /// The one of the schema's other files that's showing, if one is.
+    var related: AttachedSchema? { didSet { if related !== oldValue { leaveSchemaText(oldValue ?? attached) } } }
+    /// Those that were opened, by their paths. They stay, because they may have changes to save.
+    @ObservationIgnored private(set) var editors: [String: AttachedSchema] = [:]
     /// Whether someone detached the schema, so none is looked for.
     @ObservationIgnored private var isDetached = false
     /// What the last search for a schema went by, to search again only when that changes.
@@ -162,12 +177,17 @@ final class DocumentSession {
                 return attached?.document.map(EditorSource.Schema.document)
             },
             fixes: { [weak self] in self?.fixes(for: $0) ?? [] },
-            apply: { [weak self] in self?.apply($0) })
+            apply: { [weak self] in self?.apply($0) },
+            isReference: { [weak self] in self?.hasReference(at: $0) == true },
+            follow: { [weak self] in self?.goToDefinition(at: $0) })
+        ownFiles.open = { [weak self] in self?.openTrees() ?? [:] }
+        ownFiles.onChange = { [weak self] in self?.ownFilesChanged() }
         // Attached first, so that nothing is looked for if there's one.
         if contents.analysis != nil {
             attachRememberedSchema()
             show(analysis)
             restoreView()
+            findOwnFiles()
         } else {
             // A new document isn't the one that was here before.
             if let fileURL { DocumentMemory.forget(fileURL) }
@@ -178,6 +198,7 @@ final class DocumentSession {
         observe(.checksFormatsChanged) { $0.attached?.revalidate() }
         observe(.appearanceChanged) { $0.updateNotes() }
         observe(.foldersChanged) { $0.lookForSchema() }
+        observe(.downloadsChanged) { $0.downloadsChanged() }
         #if os(macOS)
         observe(NSApplication.didBecomeActiveNotification) { $0.lookForSchema() }
         observe(NSApplication.didResignActiveNotification) { $0.remember() }
@@ -210,18 +231,18 @@ final class DocumentSession {
     var isReadOnlyText: Bool { readerReason != nil }
     /// The outline that's showing, if one is.
     var outlineShowing: SchemaOutlineModel? {
-        if subject == .schema { return schemaMode == .outline ? attached?.outline : nil }
+        if subject == .schema { return schemaMode == .outline ? shownSchema?.outline : nil }
         return mode == .outline ? outline : nil
     }
     var isShowingOutline: Bool { outlineShowing != nil }
     /// The text editor that's showing, if one is: the document's, or the attached schema's.
     var editorShowing: EditorModel? {
-        if subject == .schema { return schemaMode == .text ? attached?.editor : nil }
+        if subject == .schema { return schemaMode == .text ? shownSchema?.editor : nil }
         return mode == .text && !isReadOnlyText ? editor : nil
     }
     var isEditingText: Bool { editorShowing?.isFocused ?? false }
     /// The undo manager for what's showing, or `nil` for the document's.
-    var schemaUndoManager: UndoManager? { subject == .schema && editorShowing != nil ? attached?.undoManager : nil }
+    var schemaUndoManager: UndoManager? { subject == .schema && editorShowing != nil ? shownSchema?.undoManager : nil }
     /// Whether values can be changed in the tree now.
     var canEditTree: Bool { isCurrent && tree != nil }
 
@@ -249,12 +270,15 @@ final class DocumentSession {
         readerReason = Self.readerReason(analysis)
         editor.load(readerReason == nil ? contents.text.string : "")
         show(analysis)
+        findOwnFiles()
     }
 
     func close() {
         remember()
         slots.cancelAll()
         attached?.close(isDetaching: false)
+        closeEditors()
+        ownFiles.close()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers = []
     }
@@ -357,11 +381,24 @@ final class DocumentSession {
             } else {
                 analysis = try? await .make(editor.text, fileName: fileName, treatsAsSchema: treatsAsSchema, previous: previous)
             }
-            guard let analysis, !Task.isCancelled else { return }
+            guard var analysis, !Task.isCancelled else { return }
+            if let schema = analysis.schema {
+                let file = fileURL?.standardizedFileURL
+                let main = SchemaPart(address: file ?? SchemaPart.unnamed, file: file, tree: schema.main)
+                guard let whole = try? await ownFiles.collect(main), !Task.isCancelled else { return }
+                analysis.schema = whole
+                ownFiles.adopt(whole)
+            }
             isCurrent = true
             show(analysis)
         }
     }
+
+    /// Reads the other files of a schema, when only the document was read so far.
+    private func findOwnFiles() { if analysis.schema?.missingParts.isEmpty == false { analyze(delay: .zero) } }
+
+    /// Another file of the schema that the document is changed.
+    private func ownFilesChanged() { if isSchema, isCurrent { analyze(delay: .zero) } }
 
     private func show(_ analysis: DocumentAnalysis) {
         self.analysis = analysis
@@ -696,8 +733,10 @@ final class DocumentSession {
     }
 
     /// Looks again for a schema that wasn't there, or that couldn't be read.
-    private func lookForSchema() {
+    func lookForSchema() {
         attached?.look()
+        for schema in editors.values { schema.look() }
+        schemaFiles?.look()
         searched = nil
         findSchema()
     }
@@ -745,6 +784,7 @@ final class DocumentSession {
         suggestion =
             switch result {
             case .needsFolder(let url): .allowFolder(of: url)
+            case .web(let address): .download(address)
             case .absent(let url): .absent(url.lastPathComponent)
             case .found, .nothing: nil
             }
@@ -794,6 +834,7 @@ final class DocumentSession {
     private func removeSchema(remembering schema: DocumentRecord.Schema?) {
         attached?.close(isDetaching: true)
         attached = nil
+        closeEditors()
         if subject == .schema { subject = .document }
         if let fileURL { DocumentMemory.update(fileURL) { $0.schema = schema } }
         report = nil
@@ -820,9 +861,43 @@ final class DocumentSession {
         if let action { Task { action() } }
     }
 
+    /// The editor for one of the schema's files.
+    func editor(for file: URL) -> AttachedSchema {
+        let path = file.stableFilePath
+        if let known = editors[path] { return known }
+        let schema = AttachedSchema(part: file)
+        connect(schema)
+        schema.onChange = { [weak self] in self?.schemaFiles?.onChange?() }
+        schema.onLoss = { [weak self] in self?.schemaFiles?.onChange?() }
+        editors[path] = schema
+        schema.load()
+        return schema
+    }
+
+    private func connect(_ schema: AttachedSchema) {
+        schema.files.open = { [weak self] in self?.openTrees() ?? [:] }
+        schema.isReference = { [weak self] in self?.hasReference(at: $0) == true }
+        schema.follow = { [weak self] in self?.goToDefinition(at: $0) }
+    }
+
+    private func downloadsChanged() {
+        // Its file was replaced without anyone being told.
+        for schema in editors.values + [attached].compactMap(\.self) where schema.webAddress != nil { schema.load() }
+        searched = nil
+        findSchema()
+    }
+
+    private func closeEditors() {
+        related = nil
+        for schema in editors.values { schema.close(isDetaching: false) }
+        editors = [:]
+    }
+
     private func use(_ schema: AttachedSchema) {
         attached?.close(isDetaching: true)
+        closeEditors()
         attached = schema
+        connect(schema)
         isDetached = false
         suggestion = nil
         schema.onChange = { [weak self] in self?.schemaChanged() }
@@ -852,37 +927,22 @@ final class DocumentSession {
     }
 
     /// The schema's editor is only hidden, and keys mustn't go on changing it.
-    private func leaveSchemaText() {
-        if attached?.editor?.isFocused == true { Platform.releaseKeyboard() }
+    private func leaveSchemaText(_ schema: AttachedSchema?) {
+        if schema?.editor?.isFocused == true { Platform.releaseKeyboard() }
     }
 
     /// Shows the text of what was selected in the outline.
     private func schemaModeChanged() {
-        if schemaMode != .text { leaveSchemaText() }
-        guard schemaMode == .text, let schema = attached, let editor = schema.editor, let line = schema.outline?.selectedLine,
-            let tree = schema.document?.tree, schema.syntaxError == nil, line.item.node < tree.count
+        if schemaMode != .text { leaveSchemaText(shownSchema) }
+        guard schemaMode == .text, let schema = shownSchema, let line = schema.outline?.selectedLine, let document = schema.document, schema.syntaxError == nil,
+            line.item.node < document.tree.count
         else { return }
-        let start = tree.keyRange(line.item.node)?.lowerBound ?? tree.range(line.item.node).lowerBound
-        editor.show(tree.source.utf16Range(of: start..<tree.range(line.item.node).upperBound), selects: false)
+        showSchema(at: line.item.node, in: document, from: schema)
     }
 
     func setTreatsAsSchema(_ isSchema: Bool) {
         treatsAsSchema = isSchema
         analyze(delay: .zero)
-    }
-
-    /// Shows a schema in the attached schema's outline.
-    func showRule(at node: JSONTree.Node) {
-        guard let outline = attached?.outline else { return }
-        subject = .schema
-        schemaMode = .outline
-        outline.reveal(node)
-    }
-
-    /// Shows a rule in the attached schema's outline.
-    func showRule(_ rule: Problem.Rule) {
-        guard !rule.isStandard, let outline = attached?.outline, let node = outline.schema.tree.node(atPointer: rule.pointer) else { return }
-        showRule(at: node)
     }
 
     // MARK: Validation
@@ -957,7 +1017,10 @@ final class DocumentSession {
                         id: 0, severity: .warning, message: String(localized: "“\(key)” appears more than once here. Only the last one counts."),
                         place: tree.path(node).expression, range: tree.keyRange(node) ?? tree.range(node), node: node))
             }
-            for (severity, problem) in (report?.problems ?? []).map({ (Issue.Severity.error, $0) }) + contentProblems.map({ (.warning, $0) }) {
+            // A value that couldn't be checked isn't a mistake.
+            for (severity, problem) in (report?.problems ?? []).map({ ($0.isUnchecked ? Issue.Severity.warning : .error, $0) })
+                + contentProblems.map({ (.warning, $0) })
+            {
                 issues.append(
                     Issue(
                         id: 0, severity: severity, message: problem.message,
@@ -1015,11 +1078,11 @@ final class DocumentSession {
     // MARK: Changing the document
 
     /// Whether there's something showing to format.
-    var canFormat: Bool { subject == .schema ? schemaMode == .text && attached?.canFormat == true : tree != nil || !isCurrent }
+    var canFormat: Bool { subject == .schema ? schemaMode == .text && shownSchema?.canFormat == true : tree != nil || !isCurrent }
 
     func format(_ style: JSONFormatter.Style? = nil, sortsKeys: Bool = false, name: String) {
         if subject == .schema {
-            attached?.format(style, sortsKeys: sortsKeys, name: name)
+            shownSchema?.format(style, sortsKeys: sortsKeys, name: name)
             return
         }
         guard isCurrent else {

@@ -30,12 +30,16 @@ nonisolated final class FileWatcher: NSObject, NSFilePresenter, Sendable {
 
     func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         completionHandler(nil)
-        report(.contents)
+        // The file is still there until this returns.
+        report(.contents, after: .milliseconds(500))
     }
 
-    private func report(_ change: Change) {
+    private func report(_ change: Change, after delay: Duration = .zero) {
         let onChange = onChange
-        Task { @MainActor in onChange(change) }
+        Task { @MainActor in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            onChange(change)
+        }
     }
 
     func stop() { NSFileCoordinator.removeFilePresenter(self) }

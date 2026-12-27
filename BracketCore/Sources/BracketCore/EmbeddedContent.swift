@@ -146,7 +146,7 @@ extension SchemaDocument {
                 } catch let failure as EmbeddedContent.Failure {
                     guard failure.isProblem else { continue }
                     let keyword = self.tree.key(rule.node) ?? ""
-                    add(failure.message, rule: Problem.Rule(keyword: keyword, pointer: self.tree.path(rule.node).pointer, isStandard: false))
+                    add(failure.message, rule: self.rule(at: rule.node, keyword: keyword))
                 }
             }
             return problems
@@ -155,36 +155,18 @@ extension SchemaDocument {
 }
 
 /// A `contentSchema`, ready to validate with.
-///
-/// Its references lead to places in the whole schema, so it's used through a small schema that
-/// holds the whole one and refers to it.
 private struct ContentSchema {
-    private static let prefix = "/$defs/document"
     let schema: Schema
-    let tree: JSONTree
+    let document: SchemaDocument
 
     init?(_ node: SchemaDocument.Node, in document: SchemaDocument, checksFormats: Bool) {
-        let id = document.tree.child(JSONTree.root, key: "$id").flatMap(document.tree.string) ?? "https://bracket.invalid/schema"
-        var components = URLComponents(string: id)
-        components?.fragment = document.tree.path(node).pointer
-        guard let reference = components?.string else { return nil }
-        let whole = document.tree.jsonValue(JSONTree.root) { node, object in if node == JSONTree.root { object["$id"] = .string(id) } }
-        let wrapper = JSONValue.object(["$ref": .string(reference), "$defs": .object(["document": whole])])
-        guard let text = try? wrapper.serialized(), let tree = try? JSONTree.parse(text),
-            let schema = try? Schema(
-                rawSchema: wrapper, context: Context(dialect: .draft2020_12, formatValidators: checksFormats ? DefaultFormatValidators.all : []))
-        else { return nil }
+        guard let schema = try? document.prepared(node, checksFormats: checksFormats) else { return nil }
         self.schema = schema
-        self.tree = tree
+        self.document = document
     }
 
     func problems(in content: JSONTree) -> [Problem] {
-        var translator = ProblemTranslator(instance: content, schema: tree)
-        func inOriginal(_ problem: Problem) -> Problem {
-            var problem = problem
-            if let pointer = problem.rule?.pointer, pointer.hasPrefix(Self.prefix) { problem.rule?.pointer = String(pointer.dropFirst(Self.prefix.count)) }
-            return problem
-        }
-        return translator.report(schema.validate(content.jsonValue()), since: .now).problems.map(inOriginal)
+        var translator = ProblemTranslator(instance: content, schema: document)
+        return translator.report(schema.validate(content.jsonValue()), since: .now).problems
     }
 }

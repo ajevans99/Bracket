@@ -27,6 +27,10 @@ struct EditorSource {
     /// What would fix a problem, with the text as it is now.
     var fixes: (Problem) -> [Fix]
     var apply: (Fix) -> Void
+    /// Whether there's a reference to another part of a schema at a place.
+    var isReference: (Int) -> Bool = { _ in false }
+    /// Goes to what the reference at a place leads to.
+    var follow: (Int) -> Void = { _ in }
 }
 
 /// What the schema says about a value in the editor.

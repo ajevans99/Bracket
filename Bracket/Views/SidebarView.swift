@@ -11,6 +11,7 @@ struct SidebarView: View {
 
     private enum Item: Hashable {
         case document, schema
+        case schemaFile(SchemaFiles.Item.ID)
         case issue(Issue.ID)
         case value(JSONTree.Node)
     }
@@ -23,7 +24,7 @@ struct SidebarView: View {
                     .truncationMode(.middle)
                     .tag(Item.document)
             }
-            if !session.isSchema { schemaSection }
+            if !session.isSchema { schemaSection } else if !session.ownFiles.items.isEmpty { referencesSection }
             if !session.issues.isEmpty { problemsSection }
             if !contents.isEmpty { contentsSection }
         }
@@ -33,7 +34,10 @@ struct SidebarView: View {
     /// Selecting here moves the document, and moving in the document selects here.
     private var selection: Binding<Item?> {
         Binding {
-            if session.subject == .schema { return .schema }
+            if session.subject == .schema {
+                guard let related = session.related else { return .schema }
+                return session.schemaFiles?.items.first { related.isAt($0) }.map { .schemaFile($0.id) }
+            }
             if let issue = session.selectedIssue { return .issue(issue) }
             if let tree = session.tree, let selection = session.selection, let top = Self.topLevel(selection, in: tree), contents.contains(top) {
                 return .value(top)
@@ -44,7 +48,10 @@ struct SidebarView: View {
             case .document?:
                 session.subject = .document
                 session.select(session.tree == nil ? nil : JSONTree.root)
-            case .schema?: session.subject = .schema
+            case .schema?:
+                session.related = nil
+                session.subject = .schema
+            case .schemaFile(let id)?: if let item = session.schemaFiles?.items.first(where: { $0.id == id }) { session.showSchemaFile(item) }
             case .issue(let id)?: if let issue = session.issues.first(where: { $0.id == id }) { session.show(issue) }
             case .value(let node)?: session.show(node)
             case nil: return
@@ -64,6 +71,7 @@ struct SidebarView: View {
                         Button(schema.unavailable == nil ? "Attach Another Schema…" : "Locate Schema…") { session.request(.schema) }
                         Button("Detach Schema") { session.detachSchema() }
                     }
+                files(schema.files)
             } else {
                 suggestion
                 Button {
@@ -82,6 +90,29 @@ struct SidebarView: View {
         }
     }
 
+    /// The other files of a schema that's open as a document.
+    private var referencesSection: some View {
+        Section("References") { files(session.ownFiles) }
+    }
+
+    @ViewBuilder private func files(_ files: SchemaFiles) -> some View {
+        ForEach(files.items) { item in
+            SchemaFileRow(session: session, item: item, isDownloading: files.downloading.contains(item.address))
+                .tag(Item.schemaFile(item.id))
+                .selectionDisabled(item.isMissing)
+        }
+        if let file = files.blocked.first {
+            Button {
+                session.request(.folder(of: file))
+            } label: {
+                Label("Allow Folder…", systemImage: "folder")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.tint)
+            .help("Let Bracket read the folder that the schema’s other files are in")
+        }
+    }
+
     /// The schema the document leads to, when it can't be used yet.
     @ViewBuilder private var suggestion: some View {
         switch session.suggestion {
@@ -96,6 +127,8 @@ struct SidebarView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.tint)
             .help("Let Bracket read the folder this schema is in")
+        case .download(let address)?:
+            DownloadButton(address: address, isDownloading: session.isDownloadingSchema) { session.downloadNamedSchema(address) }
         case .absent(let name)?:
             Label("“\(name)” can’t be found.", systemImage: "exclamationmark.triangle")
                 .foregroundStyle(.secondary)
@@ -165,6 +198,11 @@ private struct SchemaRow: View {
             Label {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(schema.name)
+                    if schema.unavailable == nil, let host = schema.webAddress?.host() {
+                        Text(host)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if schema.unavailable != nil {
                         Text(schema.document == nil ? "Can’t be found" : "Using a saved copy")
                             .font(.caption)
