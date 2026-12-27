@@ -47,6 +47,9 @@ struct SessionView: View {
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    /// Whether the picker's titles would push other controls, and then the picker itself, into the
+    /// toolbar's overflow menu, as they do in half of a small screen.
+    @State private var isNarrow = false
     private let isCompact = false
     #else
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -109,6 +112,13 @@ struct SessionView: View {
                 .toolbar { toolbarContent }
                 // Keeps the document's title at the leading edge, clear of the picker.
                 .toolbarRole(.editor)
+                    #else
+                .onGeometryChange(for: Bool.self) { [showsSidebar] in
+                    // Without the sidebar, the window's own buttons take some of the room.
+                    $0.size.width < (showsSidebar ? 600 : 735)
+                } action: {
+                    isNarrow = $0
+                }
                     #endif
             }
             #if os(macOS)
@@ -148,12 +158,18 @@ struct SessionView: View {
         if !isCompact {
             ToolbarItem(placement: Self.pickerPlacement) {
                 #if os(macOS)
-                ModePicker(session: session)
-                    .pickerStyle(.segmented)
-                    .labelStyle(.titleOnly)
+                if isNarrow, session.subject == .document {
+                    ModePicker(session: session)
+                        .pickerStyle(.segmented)
+                        .labelStyle(.iconOnly)
+                } else {
+                    ModePicker(session: session)
+                        .pickerStyle(.segmented)
+                        .labelStyle(.titleOnly)
+                }
                 #else
                 // Three titles don't fit beside the sidebar on iPad in portrait.
-                if session.isSchema {
+                if session.subject == .document {
                     ModePicker(session: session)
                         .pickerStyle(.segmented)
                         .labelStyle(.iconOnly)
@@ -260,6 +276,9 @@ struct SessionView: View {
                 #else
                 session.comparison = model
                 #endif
+            case "xray":
+                session.mode = .tree
+                session.keepsXRay = true
             case "problem": if let issue = session.issues.dropFirst().first { session.show(issue) }
             case let pointer where pointer.hasPrefix("/"):
                 guard let node = session.tree?.node(atPointer: pointer) else { break }
@@ -282,7 +301,10 @@ private struct DocumentContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if session.subject == .document { ReaderBanner(session: session) }
+            if session.subject == .document {
+                ReaderBanner(session: session)
+                TreeBanner(session: session)
+            }
             ZStack {
                 // The editor stays in the hierarchy whatever else is showing, because it owns the
                 // text and the scroll position.
@@ -312,6 +334,7 @@ private struct DocumentContent: View {
                     case .text: if session.isReadOnlyText { TextReader(source: session.analysis.source) }
                     case .tree: TreeView(session: session)
                     case .outline: if let outline = session.outline { SchemaOutlineView(outline: outline, onDefinition: { session.goToDefinition() }) }
+                    case .summary: SummaryView(session: session, isCompact: isCompact)
                     }
                 }
             }
@@ -341,7 +364,7 @@ private struct DocumentContent: View {
     }
 }
 
-/// Switches between the document's text, its tree and, for a schema, its outline.
+/// Switches between the document's text, its tree, and its summary or, for a schema, its outline.
 struct ModePicker: View {
     @Bindable var session: DocumentSession
 
@@ -352,9 +375,13 @@ struct ModePicker: View {
                 Label("Tree", systemImage: "list.bullet.indent").tag(DocumentSession.Mode.tree)
                 if session.isSchema {
                     Label("Outline", systemImage: "list.bullet.rectangle").tag(DocumentSession.Mode.outline)
+                } else {
+                    Label("Summary", systemImage: "square.3.layers.3d").tag(DocumentSession.Mode.summary)
                 }
             }
-            .help("Show the document as text or as a tree")
+            .help(
+                session.isSchema ? "Show the document as text, as a tree, or as an outline" : "Show the document as text, as a tree, or with every item at once"
+            )
         } else {
             Picker("Show", selection: $session.schemaMode) {
                 Label("Outline", systemImage: "list.bullet.rectangle").tag(DocumentSession.Mode.outline)
@@ -362,6 +389,50 @@ struct ModePicker: View {
             }
             .help("Show the schema as an outline or as text")
         }
+    }
+}
+
+/// Why the tree isn't showing all of the document as it is, and how to go back.
+private struct TreeBanner: View {
+    var session: DocumentSession
+
+    var body: some View {
+        if session.mode == .tree, session.tree != nil {
+            if let filter = session.filter, let total = session.searchTotal {
+                banner("line.3.horizontal.decrease") {
+                    Text("\(filter.title): \(total.formatted()) found")
+                } action: {
+                    Button("Show All") { session.clearFilter() }
+                }
+            }
+            if session.keepsXRay, session.canXRay {
+                banner("square.on.square.intersection.dashed") {
+                    Text("Showing what’s allowed")
+                } action: {
+                    Button("Show Values") { session.keepsXRay = false }
+                }
+            }
+        }
+    }
+
+    private func banner(_ symbol: String, text: () -> Text, action: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: symbol)
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            text()
+                .lineLimit(3)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            action()
+        }
+        .font(.callout)
+        .controlSize(.small)
+        .buttonStyle(.bordered)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.bar)
+        .overlay(alignment: .bottom) { VStack(spacing: 0) { Divider() } }
     }
 }
 

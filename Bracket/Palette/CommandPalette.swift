@@ -85,6 +85,7 @@ struct CommandPalette: View {
         session.hidePalette()
         switch item.destination {
         case .value(let node): session.show(node)
+        case .place(let node): session.showPlace(of: node)
         case .rule(let node): session.outlineShowing?.reveal(node)
         }
     }
@@ -151,6 +152,8 @@ private struct PaletteRow: View {
 struct PaletteItem: Identifiable {
     enum Destination {
         case value(JSONTree.Node)
+        /// Anywhere like where a value is, such as any order's total.
+        case place(JSONTree.Node)
         case rule(JSONTree.Node)
     }
 
@@ -212,7 +215,7 @@ enum PaletteSearch {
         PaletteItem(
             id: place.path, name: place.name, context: place.path == place.name ? nil : place.path,
             detail: place.count == 1 ? place.kind.title : String(localized: "\(place.count.formatted()) values"), symbolName: place.kind.symbolName,
-            destination: .value(place.node))
+            destination: .place(place.node))
     }
 
     private static func rules(for query: String, in schema: SchemaDocument) -> [PaletteResult] {

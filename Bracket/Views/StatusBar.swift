@@ -27,6 +27,9 @@ struct DocumentStatus: ViewModifier {
                     }
                 }
                 ToolbarSpacer(.flexible, placement: .bottomBar)
+                if session.canXRay {
+                    ToolbarItem(placement: .bottomBar) { XRayButton(session: session) }
+                }
                 if session.subject == .document, session.mode == .tree, session.tree != nil {
                     DefaultToolbarItem(kind: .search, placement: .bottomBar)
                 } else {
@@ -57,11 +60,20 @@ struct StatusBar: View {
                     .help("Validate this document. It’s too big to validate as you type.")
             }
             Spacer(minLength: 8)
+            if session.canXRay {
+                XRayButton(session: session)
+                    .labelStyle(.titleAndIcon)
+            }
             if session.mode == .tree, session.subject == .document, let total = session.searchTotal {
                 Text(total == 1 ? "1 match" : "\(total.formatted()) matches")
                     .help(total > JSONTree.searchLimit ? "Showing the first \(JSONTree.searchLimit.formatted())" : "")
             } else if let tree = session.tree {
-                Text(tree.count == 1 ? "1 value" : "\(tree.count.formatted()) values")
+                if session.mode == .summary, session.subject == .document, let summary = session.currentSummary?.summary {
+                    Text("\(tree.count.formatted()) values in \(summary.places.count.formatted())\(summary.isComplete ? "" : "+") places")
+                        .help(summary.isComplete ? "" : "Showing the first \(summary.places.count.formatted()) places")
+                } else {
+                    Text(tree.count == 1 ? "1 value" : "\(tree.count.formatted()) values")
+                }
             }
             if let editor = session.editorShowing {
                 Text("Line \(editor.line), column \(editor.column)")
