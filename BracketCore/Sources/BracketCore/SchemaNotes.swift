@@ -66,10 +66,10 @@ public struct SchemaNotes: Sendable {
         }
     }
 
-    private typealias Scope = ApplyingSchemas
+    typealias Scope = ApplyingSchemas
 
     /// Values in the same place have the same schemas, so each step is worked out once.
-    private struct Walker {
+    struct Walker {
         let schema: SchemaDocument
         private struct Step: Hashable {
             var scope: Scope
