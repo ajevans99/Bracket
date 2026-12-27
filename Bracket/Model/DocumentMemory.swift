@@ -6,7 +6,7 @@ import Foundation
 /// It's all in one record for each document, on this device. Beside the records are drafts of schemas
 /// that aren't in files of their own, and copies of the schemas that are, for when those go missing.
 enum DocumentMemory {
-    private static let folder = URL.applicationSupportDirectory
+    private static let folder = SharedFolder.url
     private static let file = folder.appending(path: "Documents.plist")
     private static let drafts = folder.appending(path: "Schema Drafts", directoryHint: .isDirectory)
     private static let copies = folder.appending(path: "Schema Copies", directoryHint: .isDirectory)
@@ -150,6 +150,37 @@ enum DocumentMemory {
     @concurrent
     private static func read(_ url: URL) async -> SourceText? {
         (try? Data(contentsOf: url)).flatMap(FileEncoding.decode)?.text
+    }
+
+    // MARK: Schemas that documents use
+
+    /// A schema that a document uses, for View JSON.
+    nonisolated struct KnownSchema: Identifiable, Sendable, Hashable {
+        var name: String
+        /// Where it is, or where a draft would be saved. Unless it's a download, View JSON can't read it.
+        var file: URL
+        /// The draft, or a copy of what's in the file.
+        var copy: URL?
+        var readable: URL { copy ?? file }
+        var id: URL { readable }
+    }
+
+    /// The schemas that documents use, the last used first. It reads what's on disk, because View JSON
+    /// can stay around while the app changes it.
+    static func knownSchemas() -> [KnownSchema] {
+        load().withSchemas.compactMap { record in
+            guard let name = record.schemaName else { return nil }
+            switch record.schema {
+            case .file(let link)?:
+                let file = URL(stableFilePath: link.path)
+                guard SchemaDownloads.holds(file) else { return KnownSchema(name: name, file: file, copy: copy(of: record)) }
+                return SchemaDownloads.shared.download(at: file).map { KnownSchema(name: $0.name, file: file) }
+            case .draft(let draft, _)?:
+                let folder = URL(stableFilePath: record.path).deletingLastPathComponent()
+                return KnownSchema(name: name, file: folder.appending(path: name, directoryHint: .notDirectory), copy: drafts.appending(path: draft))
+            case .detached?, nil: return nil
+            }
+        }
     }
 
     // MARK: Drafts

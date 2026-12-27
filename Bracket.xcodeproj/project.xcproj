@@ -17,13 +17,33 @@
     },
   ],
   "files": [
-    { "kind": "folder", "path": "Bracket", "target-membership": [ "Bracket" ] },
+    {
+      "kind": "folder",
+      "path": "Bracket",
+      "target-membership": [
+        "Bracket",
+        "ViewJSON",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "ViewJSON",
+          "exclusions": [
+            "App/BracketApp.swift",
+            "App/FileOpening.swift",
+            "App/Shortcuts.swift",
+            "AppIcon.icon",
+          ],
+        },
+      ],
+    },
+    { "kind": "folder", "path": "ViewJSON", "target-membership": [ "ViewJSON" ] },
     { "kind": "folder", "path": "Config" },
     {
       "kind": "group",
       "name": "Products",
       "children": [
         { "path": "<PRODUCTS>/Bracket.app", "id": "B7ACE0000000000000000001", "type": "wrapper.application", "index": false },
+        { "path": "<PRODUCTS>/ViewJSON.appex", "id": "B7ACE0000000000000000002", "index": false, "target-membership": [ { "build-phase": "Bracket/copy/Embed Foundation Extensions", "platforms": [ "ios", "xros" ], "header-preservation": "remove-on-copy" } ] },
       ],
     },
   ],
@@ -36,6 +56,35 @@
       "specialized-configurations": [
         { "name": "Debug", "file": { "anchor": "Config", "relative-path": "Bracket.xcconfig" } },
         { "name": "Release", "file": { "anchor": "Config", "relative-path": "Bracket.xcconfig" } },
+      ],
+      "dependencies": [
+        { "target": "ViewJSON", "platforms": [ "ios", "xros" ] },
+      ],
+      "build-phases": [
+        "compile-sources",
+        "frameworks",
+        "resources",
+        {
+          "kind": "copy",
+          "name": "Embed Foundation Extensions",
+          "bundle-base-path": "plugins-directory",
+        },
+      ],
+      "package-product-members": [
+        {
+          "package": "BracketCore",
+          "product-name": "BracketCore",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
+    }, {
+      "name": "ViewJSON",
+      "id": "B7ACE0000000000200000000",
+      "product": "Products/ViewJSON.appex",
+      "product-type": "app-extension",
+      "specialized-configurations": [
+        { "name": "Debug", "file": { "anchor": "Config", "relative-path": "ViewJSON.xcconfig" } },
+        { "name": "Release", "file": { "anchor": "Config", "relative-path": "ViewJSON.xcconfig" } },
       ],
       "build-phases": [
         "compile-sources",

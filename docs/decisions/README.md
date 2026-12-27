@@ -18,3 +18,4 @@ and what follows. When a decision changes, add a record that replaces it.
 | [0011](0011-folding-and-pinned-lines.md) | Fold whole lines, and pin the keys that lead to what's on screen |
 | [0012](0012-schemas-in-several-files.md) | Read a schema's other files as one with it, and download only when asked |
 | [0013](0013-summary-and-x-ray.md) | Lay items on top of each other to see them all, and show the schema through the tree |
+| [0014](0014-view-json-in-the-share-sheet.md) | Look at JSON from other apps with one action that never changes anything |

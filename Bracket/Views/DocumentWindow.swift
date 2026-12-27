@@ -38,6 +38,27 @@ struct DocumentWindow: View {
     }
 }
 
+#if !os(macOS)
+/// Hides the navigation bar around the document when the document has its own.
+///
+/// When opening a file launches Bracket, SwiftUI puts the document in a navigation controller whose
+/// bar repeats the title and Back button. Opened any other way, a document has no such bar.
+private struct OuterBarHider: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView { HiderView() }
+    func updateUIView(_ view: UIView, context: Context) {}
+
+    private final class HiderView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard window != nil else { return }
+            let controllers = sequence(first: self as UIResponder, next: \.next)
+            let document = controllers.lazy.compactMap { $0 as? UIDocumentViewController }.first
+            document?.navigationController?.setNavigationBarHidden(true, animated: false)
+        }
+    }
+}
+#endif
+
 /// What's in a document: its outline on the left, the document in the middle, details on the right.
 struct SessionView: View {
     @Bindable var session: DocumentSession

@@ -148,7 +148,7 @@ struct CodeEditor: UIViewRepresentable {
                         model.source?.follow(range.location)
                     })
             }
-            if let url = LinkFinder.link(in: textView.textStorage.string as NSString, at: range.location) {
+            if Platform.opensLinks, let url = LinkFinder.link(in: textView.textStorage.string as NSString, at: range.location) {
                 actions.append(UIAction(title: String(localized: "Open Link"), image: UIImage(systemName: "safari")) { _ in Platform.open(url) })
             }
             return actions.isEmpty ? nil : UIMenu(children: actions + suggestedActions)
@@ -547,7 +547,7 @@ final class EditorUITextView: UITextView, EditorTextView {
     private var isPhone: Bool { traitCollection.userInterfaceIdiom == .phone }
 
     override var inputAccessoryView: UIView? {
-        get { isPhone ? keyBar : nil }
+        get { isPhone && isEditable ? keyBar : nil }
         set {}
     }
 

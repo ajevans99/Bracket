@@ -63,7 +63,7 @@ jobs:
           [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$RUNNER_TEMP/entitlements.plist")" = true ]
           # It goes online only to download a schema someone asked for (docs/decisions/0012-schemas-in-several-files.md).
           if grep -q 'com.apple.security.network.server' "$RUNNER_TEMP/entitlements.plist"; then exit 1; fi
-          if grep -rlE 'URLSession|NWConnection|WKWebView|import Network' Bracket BracketCore/Sources | grep -v '/SchemaDownloads.swift$'; then
+          if grep -rlE 'URLSession|NWConnection|WKWebView|import Network' Bracket ViewJSON BracketCore/Sources | grep -v '/SchemaDownloads.swift$'; then
             echo "::error::Only SchemaDownloads.swift may connect to anything."
             exit 1
           fi

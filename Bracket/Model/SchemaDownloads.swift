@@ -32,7 +32,7 @@ nonisolated final class SchemaDownloads: Sendable {
 
     /// The most a schema can be. The biggest that's published is about this.
     static let sizeLimit = 10_000_000
-    private static let folder = URL.applicationSupportDirectory.appending(path: "Downloaded Schemas", directoryHint: .isDirectory)
+    private static let folder = SharedFolder.url.appending(path: "Downloaded Schemas", directoryHint: .isDirectory)
     private static let index = folder.appending(path: "Downloads.plist")
 
     private let state = Mutex<[String: Download]?>(nil)
@@ -57,9 +57,15 @@ nonisolated final class SchemaDownloads: Sendable {
 
     /// The download that a file is, if it's one.
     func download(at file: URL) -> Download? {
-        guard file.deletingLastPathComponent().stableFilePath == Self.folder.stableFilePath else { return nil }
+        guard Self.holds(file) else { return nil }
         return withDownloads { $0.values.first { $0.fileName == file.lastPathComponent } }
     }
+
+    /// Whether a file is a download, or was before someone removed it.
+    static func holds(_ file: URL) -> Bool { file.deletingLastPathComponent().stableFilePath == folder.stableFilePath }
+
+    /// Finds out which there are again. The app can change that while View JSON is around.
+    func readAgain() { state.withLock { $0 = nil } }
 
     func remove(_ download: Download) {
         withDownloads { downloads in

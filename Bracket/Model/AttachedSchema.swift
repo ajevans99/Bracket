@@ -67,6 +67,7 @@ final class AttachedSchema: Identifiable {
     }
 
     @ObservationIgnored private var draft: SourceText?
+    @ObservationIgnored private var original: URL?
     @ObservationIgnored private var sync: FileSync?
     @ObservationIgnored private var encoding = FileEncoding.utf8
     /// Counts edits, to tell whether what was saved is the latest.
@@ -131,11 +132,14 @@ final class AttachedSchema: Identifiable {
         files.onChange = { [weak self] in self?.revalidate() }
     }
 
-    /// A schema that comes with Bracket, to read and not change.
-    init(builtIn text: String, name: String) {
+    /// A schema to read and not change: one that comes with Bracket, or a copy.
+    ///
+    /// - Parameter original: Where the schema that it's a copy of is.
+    init(builtIn text: String, name: String, original: URL? = nil) {
         url = nil
         isBuiltIn = true
         self.name = name
+        self.original = original
         draft = SourceText(text)
         isReadOnly = true
     }
@@ -405,7 +409,7 @@ final class AttachedSchema: Identifiable {
     private func part(_ tree: JSONTree) -> SchemaPart {
         if let webAddress { return SchemaPart(address: webAddress, file: url, isDownloaded: true, tree: tree) }
         // A draft goes by where it would be saved, so it can refer to files that are there.
-        let file = url ?? (isBuiltIn ? nil : documentURL?.deletingLastPathComponent().appending(path: name, directoryHint: .notDirectory))
+        let file = url ?? (isBuiltIn ? original : documentURL?.deletingLastPathComponent().appending(path: name, directoryHint: .notDirectory))
         return SchemaPart(address: file?.standardizedFileURL ?? SchemaPart.unnamed, file: file, tree: tree)
     }
 
@@ -514,7 +518,7 @@ final class AttachedSchema: Identifiable {
 
     private func saveInBackground() {
         guard revision != savedRevision else { return }
-        #if os(macOS)
+        #if os(macOS) || VIEW_JSON
         Task { await save() }
         #else
         let activity = UIApplication.shared.beginBackgroundTask()

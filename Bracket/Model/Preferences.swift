@@ -52,8 +52,17 @@ nonisolated enum Limits {
     static let coloredLine = 5_000
     /// The most text that's read to suggest what to type, in UTF-16 units. It's read for each key.
     static let suggestions = 2_000_000
+    #if VIEW_JSON
+    // The system stops an extension that uses much more memory than 100 MB. Validating takes about 20
+    // times a document's size, and 40 times its schema's.
+    static let automaticValidation = 2_000_000
+    static let schemaSize = 1_000_000
+    #else
     /// The biggest document validated without being asked.
     static let automaticValidation = 5_000_000
+    /// The most text that the files of a schema can have in all.
+    static let schemaSize = Int.max
+    #endif
     /// Bytes that take a moment to validate, about 0.1 seconds.
     static let quickValidation = 200_000
 }

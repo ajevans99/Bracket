@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
 	<!-- Keys that GENERATE_INFOPLIST_FILE cannot express. Everything else lives in Config/Bracket.xcconfig. -->
+	<key>BracketAppGroup</key>
+	<string>$(BRACKET_APP_GROUP)</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

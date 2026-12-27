@@ -131,9 +131,9 @@ extension DocumentSession {
 
     // MARK: Downloads
 
-    /// The address on the web of a file that would settle an issue.
+    /// The address on the web of a file that would settle an issue, to download it.
     func missingAddress(for issue: Issue) -> URL? {
-        guard let rule = issue.problem?.rule, rule.keyword == "$ref" else { return nil }
+        guard !isReadOnly, let rule = issue.problem?.rule, rule.keyword == "$ref" else { return nil }
         let missing =
             isSchema ? issue.node.flatMap { analysis.schema?.missingPart(at: $0) } : attached?.document.flatMap { $0.missingPart(at: $0.node(of: rule)) }
         if case .web(let address)? = missing { return address }

@@ -82,11 +82,18 @@ enum Platform {
         #endif
     }
 
+    /// Whether links can be opened. The system doesn't let View JSON open anything.
+    #if VIEW_JSON
+    static let opensLinks = false
+    #else
+    static let opensLinks = true
+    #endif
+
     /// Opens a link from a document in the browser or Mail. Only ever because someone asked to.
     static func open(_ url: URL) {
         #if os(macOS)
         NSWorkspace.shared.open(url)
-        #else
+        #elseif !VIEW_JSON
         UIApplication.shared.open(url)
         #endif
     }
@@ -104,7 +111,7 @@ enum Platform {
     static func releaseKeyboard() {
         #if os(macOS)
         NSApp.keyWindow?.makeFirstResponder(nil)
-        #else
+        #elseif !VIEW_JSON
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         #endif
     }

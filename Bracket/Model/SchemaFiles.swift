@@ -15,8 +15,13 @@ nonisolated struct SchemaReader: SchemaSource {
         var used: ContinuousClock.Instant
     }
 
-    private static let sizeLimit = 20_000_000
+    private static let sizeLimit = min(20_000_000, Limits.schemaSize)
+    #if VIEW_JSON
+    // Nothing is typed there, so nothing is read again.
+    private static let cacheLimit = 0
+    #else
     private static let cacheLimit = 300
+    #endif
     /// What was read before, as long as the file is the same. A schema is read again after each pause in typing.
     private static let cache = Mutex<[String: Entry]>([:])
 
@@ -160,7 +165,7 @@ final class SchemaFiles {
 
     @concurrent
     private static func collect(_ main: SchemaPart, _ reader: SchemaReader) async throws -> SchemaDocument {
-        try await SchemaCollector.collect(main, from: reader)
+        try await SchemaCollector.collect(main, from: reader, sizeLimit: Limits.schemaSize)
     }
 
     /// Lists a schema's files, and starts watching them.

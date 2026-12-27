@@ -45,7 +45,9 @@ struct AttachedSchemaView: View {
                 Label("Couldn’t Read the Schema", systemImage: "exclamationmark.triangle")
             } actions: {
                 if schema.editor != nil { Button("Show Text") { session.schemaMode = .text } }
-                if schema.unavailable == nil, schema === session.attached { Button("Attach Another Schema…") { session.request(.schema) } }
+                if schema.unavailable == nil, schema === session.attached, !session.isReadOnly {
+                    Button("Attach Another Schema…") { session.request(.schema) }
+                }
             }
         case .ready(let document):
             if session.schemaMode == .text {
@@ -83,7 +85,7 @@ private struct SchemaBanner: View {
             banner("\(message)", isWarning: true) {}
         } else if let address = schema.webAddress, let date = SchemaDownloads.shared.download(of: address)?.date {
             banner("Downloaded from \(address.host() ?? "") on \(date.formatted(date: .abbreviated, time: .omitted)).", isWarning: false) {
-                Button("Download Again") { session.downloadAgain(address) }
+                if !session.isReadOnly { Button("Download Again") { session.downloadAgain(address) } }
             }
         } else if schema.isReadOnly, !schema.isBuiltIn {
             banner("Bracket doesn’t have permission to change this file.", isWarning: false) {

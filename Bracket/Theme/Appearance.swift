@@ -6,7 +6,10 @@ import SwiftUI
 /// every window.
 @Observable
 final class Appearance {
-    static let shared = Appearance()
+    private(set) static var shared = Appearance()
+
+    /// Starts over from the settings, which the app can change while View JSON is around.
+    static func readAgain() { shared = Appearance() }
 
     /// Things drawn with JSON that can be turned off.
     enum Extra: String, CaseIterable {

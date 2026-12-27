@@ -32,9 +32,10 @@ private struct Files: SchemaSource {
         return found
     }
 
-    func collect(_ path: String) async throws -> SchemaDocument {
+    func collect(_ path: String, sizeLimit: Int = .max) async throws -> SchemaDocument {
         let url = URL(filePath: path)
-        return try await SchemaCollector.collect(SchemaPart(address: url, file: url, tree: try JSONTree.parse(#require(files[path]))), from: self)
+        let main = SchemaPart(address: url, file: url, tree: try JSONTree.parse(#require(files[path])))
+        return try await SchemaCollector.collect(main, from: self, sizeLimit: sizeLimit)
     }
 }
 
@@ -171,6 +172,16 @@ struct SchemaFilesTests {
         #expect(schema.missingParts.compactMap(\.reason).count == 5)
         // The rest still works.
         #expect(try await messages(#"{"c": 1}"#, schema).first?.hasPrefix("c: Not checked. “geo.json” hasn’t been downloaded.") == true)
+    }
+
+    @Test func leavesOutWhatDoesNotFit() async throws {
+        let files = Files(files: [
+            "/s/order.json": #"{"properties": {"notes": {"$ref": "long.json"}, "total": {"$ref": "short.json"}}}"#,
+            "/s/long.json": #"{"description": "\#(String(repeating: "So much to say. ", count: 20))"}"#, "/s/short.json": #"{"minimum": 0}"#,
+        ])
+        let schema = try await files.collect("/s/order.json", sizeLimit: 200)
+        #expect(schema.parts.map(\.name) == ["order.json", "short.json"])
+        #expect(schema.missingParts.map(\.reason) == [.unusable(name: "long.json", reason: "With it, the schema is too big to use here.")])
     }
 
     @Test func usesDownloads() async throws {

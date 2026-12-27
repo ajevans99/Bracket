@@ -13,6 +13,8 @@ struct BracketApp: App {
     init() {
         #if !os(macOS)
         Platform.disableSmartPunctuation()
+        SharedFolder.adoptFiles()
+        SharedSettings.keepSaved()
         #endif
         #if os(visionOS)
         SampleDocument.addOnFirstLaunch()

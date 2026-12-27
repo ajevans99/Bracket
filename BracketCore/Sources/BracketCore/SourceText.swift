@@ -32,6 +32,9 @@ public struct SourceText: Sendable {
     /// Whether there's nothing but whitespace.
     public var isBlank: Bool { bytes.allSatisfy(JSONByte.isWhitespace) }
 
+    /// Whether it begins the way an object or an array does. If it isn't valid JSON, it was probably meant to be.
+    public var beginsLikeJSON: Bool { bytes.first { !JSONByte.isWhitespace($0) }.map { $0 == UInt8(ascii: "{") || $0 == UInt8(ascii: "[") } ?? false }
+
     public func string(in range: Range<Int>) -> String {
         String(decoding: bytes[range.clamped(to: 0..<bytes.count)], as: UTF8.self)
     }

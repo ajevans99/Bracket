@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 # Explicit paths keep swift-format out of build directories such as BracketCore/.build.
-set -- "${1:-}" Bracket BracketCore/Package.swift BracketCore/Sources BracketCore/Tests
+set -- "${1:-}" Bracket ViewJSON BracketCore/Package.swift BracketCore/Sources BracketCore/Tests
 
 case "$1" in
 --lint)

@@ -80,6 +80,20 @@ or renew. The workflow needs only an API key.
 The environment accepts only `v*` tags and `main`. To check signing without uploading, run the
 workflow by hand from **Actions > Release**.
 
+### For View JSON
+
+On iPhone, iPad, and Apple Vision Pro, Bracket and its View JSON action share an App Group. Xcode registers what
+they need with Apple the first time it signs them:
+
+| Identifier | For |
+|---|---|
+| `us.atlasapps.apps.bracket` | Bracket |
+| `us.atlasapps.apps.bracket.view-json` | View JSON |
+| `group.us.atlasapps.apps.bracket` | The App Group, which both identifiers use |
+
+If exporting fails because a profile doesn't have the App Group, add these in **Certificates, Identifiers &
+Profiles**, turn on App Groups for the first two, and choose the group for each.
+
 ## Send builds to TestFlight from your Mac
 
 With the Atlas Apps account in **Xcode > Settings > Apple Accounts**:

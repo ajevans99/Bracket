@@ -65,6 +65,17 @@ public struct DocumentRecord: Codable, Sendable, Identifiable, Hashable {
         self.view = view
     }
 
+    /// What the schema is called. A draft goes by its document's name.
+    public var schemaName: String? {
+        switch schema {
+        case .file(let schema)?: schema.name
+        case .draft?: Self.draftName(for: (path as NSString).lastPathComponent)
+        case .detached?, nil: nil
+        }
+    }
+
+    public static func draftName(for document: String) -> String { (document as NSString).deletingPathExtension + ".schema.json" }
+
     /// Whether losing the record loses someone's work.
     var holdsDraft: Bool { if case .draft = schema { true } else { false } }
 }
@@ -88,6 +99,19 @@ public struct DocumentRecords: Codable, Sendable, Hashable {
         return records.first { record in
             guard let bookmark = record.bookmark, !exists(record.path) else { return false }
             return resolve(bookmark) == path
+        }
+    }
+
+    /// The documents with a schema that Bracket has the text of, the last used first. Of those that use the
+    /// same one, only the first is there.
+    public var withSchemas: [DocumentRecord] {
+        var known = Set<String>()
+        return records.sorted { $0.used > $1.used }.filter { record in
+            switch record.schema {
+            case .file(let schema)?: schema.copied != nil && known.insert(schema.path).inserted
+            case .draft?: true
+            case .detached?, nil: false
+            }
         }
     }
 

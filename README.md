@@ -34,6 +34,10 @@ Bracket for iPhone, iPad, and Apple Vision Pro isn't in the App Store yet. To tr
 - **Open** a file or drag one in. To start from JSON you've copied, paste it into a new document or,
   on a Mac, choose File > New from Clipboard (⌥⌘N). Bracket saves files in the encoding they came
   in, and leaves the layout of what you don't edit alone.
+- **View JSON from other apps.** On iPhone, iPad, and Apple Vision Pro, tap Share and choose View JSON to
+  see a file, text, or the page in Safari as a tree. You can check it with a schema that your documents use,
+  or one in Files. If the JSON names one of yours in `$schema`, it's checked right away. Nothing is saved. To
+  edit it, tap Share there and choose Bracket.
 - **Edit in the tree.** Select a value and change its key, type, or value in the inspector (⌃⌘I).
   Control-click a row to add, duplicate, or delete. Numbers keep the digits you typed, however many
   there are.
@@ -114,6 +118,8 @@ validate with them.
   also hold ⌘, which highlights a reference or link under the pointer, and click it.
 - **What can't be found is named**, and values that depend on it are listed as not checked. Everything else
   still is.
+- **View JSON uses the files that Bracket downloaded**, and doesn't download any itself. It may not be able to
+  read the others, and then it lists what it couldn't check.
 
 ## Colors
 
@@ -170,6 +176,8 @@ Some things have limits:
   format it. Lines longer than 5,000 characters aren't colored.
 - Documents over 5 MB are validated when you choose JSON > Validate (⌘B), not as you type.
 - A summary shows the first 5,000 places, such as `orders[].total`. Few documents have more.
+- View JSON shows up to 5 MB. It checks up to 2 MB, with a schema of up to 1 MB. For more, share the JSON with
+  Bracket.
 - Files must be smaller than 2 GB, and values can be nested 512 deep.
 
 ## Keyboard shortcuts
@@ -201,6 +209,9 @@ They also work with a keyboard connected to iPad, iPhone, or Apple Vision Pro.
 Bracket collects nothing. It connects to the web only to download a schema when you choose Download, and
 only to the site the button names. Like any website, that site sees your IP address. Bracket sends nothing
 from your documents.
+
+When you choose View JSON in Safari, Safari gives Bracket the text of that page. Bracket doesn't load the page
+again, and deletes the text when you close View JSON.
 
 On the Mac, Bracket runs in the App Sandbox and reads only the files and folders you choose.
 

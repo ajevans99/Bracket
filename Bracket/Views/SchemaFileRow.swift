@@ -31,12 +31,17 @@ struct SchemaFileRow: View {
             label("globe", detail: address.host())
                 .help(address.absoluteString)
                 .contextMenu {
-                    Button("Download Again") { session.downloadAgain(address) }
+                    if !session.isReadOnly { Button("Download Again") { session.downloadAgain(address) } }
                     Button("Copy Address") { Platform.copy(address.absoluteString) }
-                    Button("Remove Download") {
-                        if let download = SchemaDownloads.shared.download(of: address) { SchemaDownloads.shared.remove(download) }
+                    if !session.isReadOnly {
+                        Button("Remove Download") {
+                            if let download = SchemaDownloads.shared.download(of: address) { SchemaDownloads.shared.remove(download) }
+                        }
                     }
                 }
+        case .missing(.web) where session.isReadOnly:
+            label("globe", detail: String(localized: "Not downloaded"))
+                .foregroundStyle(.secondary)
         case .missing(.web(let address)):
             DownloadButton(address: address, isDownloading: isDownloading) { session.downloadSchemaFile(address) }
         case .missing(.needsPermission):

@@ -26,7 +26,12 @@ struct SidebarView: View {
                     .truncationMode(.middle)
                     .tag(Item.document)
             }
-            if !session.isSchema { schemaSection } else if !session.ownFiles.items.isEmpty { referencesSection }
+            // Where it's read-only, the schema is chosen outside of here.
+            if session.isSchema {
+                if !session.ownFiles.items.isEmpty { referencesSection }
+            } else if !session.isReadOnly || session.attached != nil {
+                schemaSection
+            }
             if !session.issues.isEmpty { problemsSection }
             // From before the last change until there's a new one, so that what's below doesn't jump while typing.
             if session.tree != nil, let summary = session.summary?.summary, !summary.oddities.isEmpty { unusualSection(summary) }
@@ -76,8 +81,10 @@ struct SidebarView: View {
                 SchemaRow(session: session, schema: schema)
                     .tag(Item.schema)
                     .contextMenu {
-                        Button(schema.unavailable == nil ? "Attach Another Schema…" : "Locate Schema…") { session.request(.schema) }
-                        Button("Detach Schema") { session.detachSchema() }
+                        if !session.isReadOnly {
+                            Button(schema.unavailable == nil ? "Attach Another Schema…" : "Locate Schema…") { session.request(.schema) }
+                            Button("Detach Schema") { session.detachSchema() }
+                        }
                     }
                 files(schema.files)
             } else {
@@ -93,7 +100,7 @@ struct SidebarView: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first(where: \.isFileURL) else { return }
+            guard !session.isReadOnly, let url = urls.first(where: \.isFileURL) else { return }
             session.replacingDraft { session.attachSchema(at: url) }
         }
     }
@@ -109,7 +116,7 @@ struct SidebarView: View {
                 .tag(Item.schemaFile(item.id))
                 .selectionDisabled(item.isMissing)
         }
-        if let file = files.blocked.first {
+        if !session.isReadOnly, let file = files.blocked.first {
             Button {
                 session.request(.folder(of: file))
             } label: {

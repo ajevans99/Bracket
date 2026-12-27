@@ -20,7 +20,7 @@ struct DocumentStatus: ViewModifier {
                     }
                     .accessibilityHint("Shows problems, the schema, and contents.")
                 }
-                if session.needsValidation {
+                if session.needsValidation, !session.isReadOnly {
                     ToolbarSpacer(.fixed, placement: .bottomBar)
                     ToolbarItem(placement: .bottomBar) {
                         Button("Validate") { session.validate(isRequested: true) }
@@ -42,7 +42,7 @@ struct DocumentStatus: ViewModifier {
             content.safeAreaInset(edge: .bottom, spacing: 0) { StatusBar(session: session) }
         }
         #else
-        content.safeAreaInset(edge: .bottom, spacing: 0) { StatusBar(session: session) }
+        content.safeAreaInset(edge: .bottom, spacing: 0) { StatusBar(session: session, opensNavigator: isCompact) }
         #endif
     }
 }
@@ -50,11 +50,23 @@ struct DocumentStatus: ViewModifier {
 /// Along the bottom of the document: whether it's valid, how much is in it, and where you are.
 struct StatusBar: View {
     var session: DocumentSession
+    /// Whether the status leads to what a sidebar would show, where there isn't one.
+    var opensNavigator = false
 
     var body: some View {
         HStack(spacing: 14) {
-            StatusLabel(session: session)
-            if session.needsValidation {
+            if opensNavigator {
+                Button {
+                    session.showsNavigator = true
+                } label: {
+                    StatusLabel(session: session)
+                }
+                .linkButtonStyle()
+                .accessibilityHint("Shows problems, the schema, and contents.")
+            } else {
+                StatusLabel(session: session)
+            }
+            if session.needsValidation, !session.isReadOnly {
                 Button("Validate") { session.validate(isRequested: true) }
                     .linkButtonStyle()
                     .help("Validate this document. It’s too big to validate as you type.")
@@ -162,8 +174,7 @@ private struct StatusLabel: View {
     }
 
     private var validity: String {
-        if session.isSchema { return String(localized: "Valid JSON Schema") }
-        guard session.attached != nil, !session.needsValidation else { return String(localized: "Valid JSON") }
-        return String(localized: "Matches schema")
+        guard session.isSchema || session.attached != nil, !session.needsValidation else { return String(localized: "Valid JSON") }
+        return session.isSchema ? String(localized: "Valid JSON Schema") : String(localized: "Matches schema")
     }
 }

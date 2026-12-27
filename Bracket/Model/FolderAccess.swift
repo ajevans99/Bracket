@@ -39,9 +39,13 @@ nonisolated final class FolderAccess: Sendable {
         }
     }
 
+    /// Finds out which there are again. The app can change that while View JSON is around.
+    func readAgain() { state.withLock { $0 = nil } }
+
     /// Whether everything in the folder that `file` is in can be read.
     func covers(_ file: URL) -> Bool {
-        #if !os(macOS)
+        // View JSON has a home of its own, with no documents in it.
+        #if !os(macOS) && !VIEW_JSON
         if !LaunchOptions.asksForFolders, Self.folder(URL(filePath: NSHomeDirectory()), contains: file) { return true }
         #endif
         return folders.contains { Self.folder($0.url, contains: file) }
