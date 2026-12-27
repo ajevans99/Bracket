@@ -78,6 +78,21 @@ struct SchemaCommands: View {
     }
 }
 
+/// Shows the schema through the tree until it's turned off.
+struct XRayToggle: View {
+    var session: DocumentSession?
+
+    var body: some View {
+        if let session {
+            Toggle("X-Ray", systemImage: "square.on.square.intersection.dashed", isOn: Bindable(session).keepsXRay)
+                .disabled(!session.canXRay)
+                .help("Show what the schema allows instead of values. To look for a moment, hold Option (⌥).")
+        } else {
+            Button("X-Ray") {}.disabled(true)
+        }
+    }
+}
+
 struct CopyCommands: View {
     var session: DocumentSession?
 
@@ -128,9 +143,13 @@ struct BracketCommands: Commands {
                     .keyboardShortcut("1")
                 Button("Tree") { show(.tree) }
                     .keyboardShortcut("2")
-                Button("Outline") { show(.outline) }
-                    .keyboardShortcut("3")
-                    .disabled(session?.isSchema != true)
+                if session?.isSchema == true {
+                    Button("Outline") { show(.outline) }
+                        .keyboardShortcut("3")
+                } else {
+                    Button("Summary") { show(.summary) }
+                        .keyboardShortcut("3")
+                }
             }
             .disabled(session == nil)
             Section {
@@ -144,6 +163,7 @@ struct BracketCommands: Commands {
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             }
             .disabled(session?.canExpand != true)
+            Section { XRayToggle(session: session) }
         }
         CommandGroup(after: .sidebar) {
             Button(session?.showsInspector == true ? "Hide Inspector" : "Show Inspector") { session?.showsInspector.toggle() }

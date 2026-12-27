@@ -16,6 +16,12 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
 
 - **Text and tree.** Choose View > Text (⌘1) or View > Tree (⌘2). Both edit the same document, and
   the value you select in one stays selected in the other.
+- **Summary.** Choose View > Summary (⌘3) to see every item at once, with the items of each array laid on
+  top of each other. Each key has one row. What its values have in common is sharp, and what differs is
+  a blur. Numbers and dates show how they're spread out. Select a row to count its values in the
+  inspector, and click a count to see those items in the tree.
+- **Unusual values** are listed in the sidebar once you've opened the summary, such as a price that's text
+  when the others are numbers, or a status with a letter wrong. They aren't problems, only worth a look.
 - **Open** a file or drag one in. To start from JSON you've copied, paste it into a new document or,
   on a Mac, choose File > New from Clipboard (⌥⌘N). Bracket saves files in the encoding they came
   in, and leaves the layout of what you don't edit alone.
@@ -28,8 +34,8 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
   `items[2].price`.
 - **Copy Path** (⇧⌘C) copies where a value is, as `customer.email`. **Copy JSON Pointer** (⌥⌘C) copies
   the same place as `/customer/email`.
-- **Pick up where you left off.** A document opens the way you left it: as text or a tree, at the same
-  value, with the inspector if it was showing.
+- **Pick up where you left off.** A document opens the way you left it: as text, a tree, or a summary, at
+  the same value, with the inspector if it was showing.
 - **Compare** a document with another file in File > Compare With…. Bracket lists the values that
   were added, removed, or changed, and ignores layout and the order of keys.
 - **Typing.** Brackets and quotes close themselves, wrap what's selected, and a value on a new line gets the
@@ -65,6 +71,10 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
 - **See what applies.** The inspector shows what the schema says about a value: its description, default,
   examples, and custom keywords such as `x-unit`. With `oneOf` or `anyOf`, that comes from the choice the
   value fits.
+- **X-ray the tree.** Hold ⌥ in the tree to see what the schema allows in place of each value: its type
+  and limits, or the values to choose from. Keys that could be there and aren't show up too, with a
+  button to add each one. Let go to see your values again, or choose View > X-Ray to keep it on. On iPhone,
+  iPad, and Apple Vision Pro, hold or tap the X-Ray button.
 - **Look inside text.** When a schema gives a string a `contentMediaType` or `contentEncoding`, the
   inspector shows the JSON, text, or image inside. JSON is checked with its `contentSchema`, and
   problems are listed as warnings.
@@ -134,6 +144,7 @@ Bracket parses files off the main thread and builds rows only for what's on scre
 | Parse | 0.2 s |
 | Format | 0.3 s |
 | Search | 0.02 s |
+| Summarize | 0.4 s |
 | Compare | 0.3 s |
 | Draft a schema | 5.2 s |
 | Validate | 12 s |
@@ -149,6 +160,7 @@ Some things have limits:
 - Text with a line longer than 50,000 bytes, such as minified JSON, can be edited after you
   format it. Lines longer than 5,000 characters aren't colored.
 - Documents over 5 MB are validated when you choose JSON > Validate (⌘B), not as you type.
+- A summary shows the first 5,000 places, such as `orders[].total`. Few documents have more.
 - Files must be smaller than 2 GB, and values can be nested 512 deep.
 
 ## Keyboard shortcuts
@@ -157,7 +169,9 @@ Some things have limits:
 |---|---|
 | New from Clipboard (Mac) | ⌥⌘N |
 | Jump To | ⌘K |
-| Show as text, tree, or outline | ⌘1, ⌘2, ⌘3 |
+| Show as text or a tree | ⌘1 or ⌘2 |
+| Show the summary, or a schema's outline | ⌘3 |
+| See what the schema allows, in the tree (Mac) | Hold ⌥ |
 | Find in text, or search the tree | ⌘F |
 | Go to Definition, in a schema | ⌃⌘J |
 | Next or previous problem | ⌘' or ⇧⌘' |

@@ -13,6 +13,8 @@ struct RowList<Row: View>: NSViewRepresentable {
     var change: RowChange?
     var scrollRequests = 0
     var isSelectable = true
+    /// Whether one row can be selected.
+    var canSelect: (Int) -> Bool = { _ in true }
     var onSelect: (Int) -> Void = { _ in }
     var onActivate: (Int) -> Void = { _ in }
     /// Opens (`true`) or closes a row, for the arrow keys.
@@ -65,6 +67,8 @@ struct RowList<Row: View>: NSViewRepresentable {
         private var shownVersion: AnyHashable?
         private var shownChange: UUID?
         private var shownScrollRequests = 0
+        /// Only the latest request counts, because one row can't be kept in view while going to another.
+        private var scrolling: Task<Void, Never>?
         private var isUpdating = false
 
         init(list: RowList) {
@@ -79,20 +83,28 @@ struct RowList<Row: View>: NSViewRepresentable {
             isUpdating = true
             defer { isUpdating = false }
             if table.rowHeight != list.rowHeight { table.rowHeight = list.rowHeight }
-            if let change = list.change, change.id != shownChange, abs(list.count - shownCount) == change.rows.count, change.rows.count < 300 {
+            if let change = list.change, change.id != shownChange, list.count - shownCount == change.difference {
                 shownChange = change.id
                 shownCount = list.count
-                let rows = IndexSet(integersIn: change.rows)
-                if change.isInsertion {
-                    table.insertRows(at: rows, withAnimation: [.effectFade, .slideDown])
+                let top = topRow
+                if change.rows.count < 300, change.rows.first ?? .max > top?.row ?? 0 {
+                    if change.isInsertion {
+                        table.insertRows(at: change.rows, withAnimation: [.effectFade, .slideDown])
+                    } else {
+                        table.removeRows(at: change.rows, withAnimation: [.effectFade, .slideUp])
+                    }
+                    reloadVisible()
                 } else {
-                    table.removeRows(at: rows, withAnimation: [.effectFade, .slideUp])
+                    table.reloadData()
+                    if let top { scroll(change.row(top.row), to: top.offset) }
                 }
-                reloadVisible()
-            } else if shownCount != list.count || shownVersion != list.version {
+            } else if shownCount != list.count {
                 shownCount = list.count
                 shownChange = list.change?.id
                 table.reloadData()
+            } else if shownVersion != list.version {
+                shownChange = list.change?.id
+                reloadVisible()
             }
             shownVersion = list.version
             let selected = table.selectedRow
@@ -103,11 +115,12 @@ struct RowList<Row: View>: NSViewRepresentable {
             }
             if list.scrollRequests != shownScrollRequests {
                 shownScrollRequests = list.scrollRequests
+                scrolling?.cancel()
                 if let selection = list.selection {
                     // The first time, the table has yet to get its size and its place under the bars.
-                    Task {
+                    scrolling = Task {
                         for _ in 0..<20 {
-                            if self.scroll(to: selection) { break }
+                            guard !Task.isCancelled, !self.scroll(to: selection) else { return }
                             try? await Task.sleep(for: .milliseconds(25))
                         }
                     }
@@ -131,6 +144,24 @@ struct RowList<Row: View>: NSViewRepresentable {
             clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
             table.enclosingScrollView?.reflectScrolledClipView(clip)
             return false
+        }
+
+        /// The first row that isn't under the bar above, and how far down from there it starts.
+        private var topRow: (row: Int, offset: CGFloat)? {
+            guard let table, let clip = table.enclosingScrollView?.contentView else { return nil }
+            let top = clip.bounds.minY + clip.contentInsets.top
+            let row = table.row(at: NSPoint(x: clip.bounds.midX, y: max(top, 0)))
+            return row >= 0 ? (row, table.rect(ofRow: row).minY - top) : nil
+        }
+
+        /// Puts a row back where it was in view, after rows above it came or went.
+        private func scroll(_ row: Int, to offset: CGFloat) {
+            guard let table, row < table.numberOfRows, let clip = table.enclosingScrollView?.contentView else { return }
+            let inset = clip.contentInsets
+            let highest = -inset.top
+            let lowest = max(table.rect(ofRow: table.numberOfRows - 1).maxY + inset.bottom - clip.bounds.height, highest)
+            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: min(max(table.rect(ofRow: row).minY - offset - inset.top, highest), lowest)))
+            table.enclosingScrollView?.reflectScrolledClipView(clip)
         }
 
         private func reloadVisible() {
@@ -162,7 +193,7 @@ struct RowList<Row: View>: NSViewRepresentable {
             return view
         }
 
-        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { list.isSelectable }
+        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { list.isSelectable && row < list.count && list.canSelect(row) }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !isUpdating, let row = table?.selectedRow, row >= 0 else { return }

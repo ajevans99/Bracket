@@ -11,7 +11,11 @@ import SwiftUI
 @Observable
 final class DocumentSession {
     enum Mode: String, CaseIterable {
-        case text, tree, outline
+        case text, tree
+        /// For a schema.
+        case outline
+        /// For other documents.
+        case summary
     }
 
     /// What the window's middle shows, chosen in the sidebar.
@@ -45,7 +49,14 @@ final class DocumentSession {
         var message: String
     }
 
-    private enum Slot { case analysis, search, places, format, notes, schema, memory }
+    /// Values chosen in the summary, which are all that the tree shows.
+    struct ValueFilter: Equatable {
+        var search: DocumentSummary.Filter
+        /// What they have in common, such as “state” is “closed”.
+        var title: String
+    }
+
+    private enum Slot { case analysis, search, places, format, notes, schema, memory, summary, unset }
 
     // MARK: The document
 
@@ -72,7 +83,10 @@ final class DocumentSession {
         didSet {
             guard subject != oldValue else { return }
             leaveSchemaText(shownSchema)
-            if subject == .document { related = nil }
+            guard subject == .document else { return }
+            related = nil
+            // The schema may have changed while it was showing.
+            updateXRay()
         }
     }
     /// How the attached schema shows: as an outline, or as text to edit.
@@ -95,17 +109,36 @@ final class DocumentSession {
     private(set) var lastFileRequest = FileRequest.schema
     var comparison: ComparisonModel?
     private(set) var notice: Notice?
-    private(set) var rows: TreeRows?
+    private(set) var rows: TreeRows? { didSet { shownRows = rows.map(xrayed) } }
+    /// The tree's rows, and while the schema shows through them, the keys that could be there.
+    private(set) var shownRows: XRayRows?
     private(set) var rowChange: RowChange?
     /// The value the inspector describes.
     private(set) var selection: JSONTree.Node? { didSet { if selection != oldValue { rememberSoon() } } }
+    /// Where a value that's being added will be, to select it once it's there.
+    @ObservationIgnored private var added: JSONPath?
     /// Bumped to scroll the tree to the selection.
     private(set) var scrollRequests = 0
     /// Set when the user says the document is, or isn't, a schema.
     private(set) var treatsAsSchema: Bool?
     private(set) var outline: SchemaOutlineModel?
+    /// `nil` until someone asks for it.
+    private(set) var summary: SummaryModel?
+    private(set) var filter: ValueFilter?
+
+    /// Whether the tree shows what the schema allows until it's turned off.
+    var keepsXRay = false { didSet { if keepsXRay != oldValue { updateXRay() } } }
+    /// Whether it does for as long as a key or a button is held.
+    var holdsXRay = false { didSet { if holdsXRay != oldValue { updateXRay() } } }
+    /// Worked out the first time it's needed.
+    @ObservationIgnored private var unsetKeys: UnsetKeys?
+    /// Objects that every one of those keys is listed for, however many there are.
+    @ObservationIgnored private var fullyListed: Set<JSONTree.Node> = []
+    /// Bumped when what the schema says through the tree may be something else.
+    private(set) var xrayVersion = 0
 
     var searchText = "" { didSet { if searchText != oldValue { searchTextChanged() } } }
+    /// How many values match the search, or ``filter``.
     private(set) var searchTotal: Int?
     /// Bumped to move the keyboard to the search field.
     private(set) var searchRequests = 0
@@ -134,6 +167,8 @@ final class DocumentSession {
     /// Values with issues, and the containers they're in, with the worst for each.
     private(set) var issueNodes: [JSONTree.Node: Issue.Severity] = [:]
     private(set) var selectedIssue: Issue.ID?
+    /// What was chosen from the list of unusual values.
+    private(set) var selectedOddity: DocumentSummary.Oddity.ID?
     @ObservationIgnored private var report: ValidationReport?
     @ObservationIgnored private var validatesAgain = false
 
@@ -228,6 +263,8 @@ final class DocumentSession {
         case .supported, nil: nil
         }
     }
+    /// The ways to show the document.
+    var modes: [Mode] { isSchema ? [.text, .tree, .outline] : [.text, .tree, .summary] }
     var isReadOnlyText: Bool { readerReason != nil }
     /// The outline that's showing, if one is.
     var outlineShowing: SchemaOutlineModel? {
@@ -315,7 +352,7 @@ final class DocumentSession {
     private func restoreView() {
         guard let fileURL, let view = DocumentMemory.record(for: fileURL)?.view else { return }
         restoredView = view
-        if LaunchOptions.mode == nil, let mode = Mode(rawValue: view.mode), mode != .outline || outline != nil { self.mode = mode }
+        if LaunchOptions.mode == nil, let mode = Mode(rawValue: view.mode), modes.contains(mode) { self.mode = mode }
         guard let tree else { return }
         // The nearest that's still there.
         var tokens = view.selection
@@ -328,6 +365,7 @@ final class DocumentSession {
             editor.show(NSRange(location: analysis.source.utf16Offset(ofByte: tree.range(node).lowerBound), length: 0))
         case .tree: reveal(node)
         case .outline: outline?.reveal(node)
+        case .summary: summary?.reveal(node)
         }
     }
 
@@ -402,10 +440,15 @@ final class DocumentSession {
 
     private func show(_ analysis: DocumentAnalysis) {
         self.analysis = analysis
-        if let new = analysis.rows {
+        // Those are for the values of the document as it was.
+        unsetKeys = nil
+        if var new = analysis.rows {
+            let added = added.flatMap { analysis.tree?.node(at: $0) }
+            // What it was added to may have been empty, and so not open.
+            if let added { new.reveal(added) }
             rows = new
-            rowChange = nil
-            selection = mode == .text ? caretNode : analysis.selection ?? JSONTree.root
+            selection = mode == .text ? caretNode : added ?? analysis.selection ?? JSONTree.root
+            self.added = nil
         } else {
             rows = nil
             selection = nil
@@ -414,15 +457,19 @@ final class DocumentSession {
             if let outline { outline.update(schema) } else { outline = SchemaOutlineModel(schema) }
         } else if analysis.tree != nil {
             outline = nil
-            if mode == .outline { mode = .text }
         }
+        if analysis.tree != nil, !modes.contains(mode) { mode = .text }
+        updateSummary()
         if !isReadOnlyText { editor.setStructure(analysis.tree) }
-        if !searchText.isEmpty { searchTextChanged() }
+        if let filter { apply(filter) } else if !searchText.isEmpty { searchTextChanged() }
         attachThemeSchema()
         findSchema()
         report = nil
         contentProblems = []
         choicesAreCurrent = false
+        forgetUnsetKeys()
+        // All the rows are new.
+        rowChange = nil
         validate()
         updateNotes()
         updateIssues()
@@ -520,13 +567,15 @@ final class DocumentSession {
         guard node != selection else { return }
         selection = node
         selectedIssue = nil
+        selectedOddity = nil
     }
 
     /// Shows a value, wherever it is, in the text or the tree.
     func show(_ node: JSONTree.Node) {
         guard let tree, node < tree.count else { return }
         subject = .document
-        if mode == .outline { mode = .text }
+        selectedOddity = nil
+        if mode == .outline { mode = .text } else if mode == .summary { mode = .tree }
         selection = node
         if mode == .text, !isReadOnlyText {
             showInEditor(tree.range(node))
@@ -538,6 +587,7 @@ final class DocumentSession {
 
     func show(_ issue: Issue) {
         selectedIssue = issue.id
+        selectedOddity = nil
         if let node = issue.node, mode != .text || isReadOnlyText {
             show(node)
             selectedIssue = issue.id
@@ -557,7 +607,14 @@ final class DocumentSession {
 
     private func reveal(_ node: JSONTree.Node) {
         guard var rows else { return }
-        if rows.isFiltered { searchText = "" }
+        // Among everything, and not only what was found. That goes for a filter still being worked out too.
+        if rows.isFiltered || filter != nil {
+            slots[.search] = nil
+            searchText = ""
+            filter = nil
+            searchTotal = nil
+            rows.setFilter(nil)
+        }
         rows.reveal(node)
         self.rows = rows
         rowChange = nil
@@ -574,12 +631,15 @@ final class DocumentSession {
 
     private func modeChanged(from old: Mode) {
         rememberSoon()
+        if mode == .summary, summary == nil { updateSummary() }
+        updateXRay()
         // The same value stays in view.
         guard isCurrent, let tree, let selection, selection < tree.count else { return }
         switch mode {
         case .text where !isReadOnlyText && old == .tree && selection != JSONTree.root: showInEditor(tree.range(selection))
         case .tree: reveal(selection)
         case .outline: outline?.reveal(selection)
+        case .summary: summary?.reveal(selection)
         case .text: break
         }
     }
@@ -596,11 +656,13 @@ final class DocumentSession {
     // MARK: The tree's rows
 
     func toggle(row: Int) {
-        guard var rows, row < rows.count else { return }
+        guard var rows, row < rows.count, let before = shownRows else { return }
         let node = rows[row]
-        let range = rows.toggle(row: row)
+        rows.toggle(row: row)
         self.rows = rows
-        rowChange = RowChange(rows: range, isInsertion: rows.isExpanded(node))
+        let first = before.index(ofRow: row) + 1
+        let count = abs((shownRows?.count ?? 0) - before.count)
+        rowChange = RowChange(rows: IndexSet(integersIn: first..<first + count), isInsertion: rows.isExpanded(node))
         // The selection moves out of a container that closes.
         if let selection, !rows.isExpanded(node), let tree, selection > node, selection < tree.end(node) { self.selection = node }
     }
@@ -617,11 +679,13 @@ final class DocumentSession {
     }
 
     /// Whether what's showing has parts to open and close.
-    var canExpand: Bool { editorShowing != nil || subject == .document && mode == .tree && rows != nil }
+    var canExpand: Bool { editorShowing != nil || subject == .document && (mode == .tree && rows != nil || mode == .summary && currentSummary != nil) }
 
     func setAllExpanded(_ isExpanded: Bool) {
         if let editorShowing {
             isExpanded ? editorShowing.unfoldAll() : editorShowing.foldAll()
+        } else if mode == .summary {
+            isExpanded ? currentSummary?.expandAll() : currentSummary?.collapseAll()
         } else {
             isExpanded ? expandAll() : collapseAll()
         }
@@ -631,6 +695,10 @@ final class DocumentSession {
     func setExpanded(_ isExpanded: Bool) {
         if let editorShowing {
             editorShowing.setFolded(!isExpanded)
+            return
+        }
+        if mode == .summary {
+            if currentSummary?.setExpanded(isExpanded) != true { Platform.beep() }
             return
         }
         guard let tree, var node = selection else { return }
@@ -657,6 +725,7 @@ final class DocumentSession {
 
     private func searchTextChanged() {
         guard let tree else { return }
+        filter = nil
         let text = searchText.trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else {
             slots[.search] = nil
@@ -686,6 +755,155 @@ final class DocumentSession {
         var rows = rows
         rows.setFilter(results.nodes)
         return (rows, results.total)
+    }
+
+    // MARK: The summary
+
+    /// Works out what the values in each place have in common, once someone has asked.
+    private func updateSummary() {
+        guard mode == .summary || summary != nil, isCurrent, let tree else { return }
+        guard !isSchema else {
+            slots[.summary] = nil
+            summary = nil
+            return
+        }
+        slots[.summary] = Task {
+            guard let made = await Self.summarize(tree), !Task.isCancelled else { return }
+            if let summary { summary.update(made) } else { summary = SummaryModel(made) }
+            selectedOddity = nil
+            if mode == .summary, let selection { summary?.reveal(selection) }
+        }
+    }
+
+    @concurrent
+    private static func summarize(_ tree: JSONTree) async -> DocumentSummary? { try? DocumentSummary(tree) }
+
+    /// The summary, unless it's of the document as it was before.
+    var currentSummary: SummaryModel? {
+        guard let summary, isCurrent, let tree, summary.summary.tree.source == tree.source else { return nil }
+        return summary
+    }
+
+    /// Selects a place in the summary, and its first value for when the document shows another way.
+    func select(place: Int) {
+        guard let summary = currentSummary, place < summary.summary.places.count else { return }
+        summary.select(place)
+        guard selection.map(summary.isSelected) != true else { return }
+        select(summary.summary.places[place].first)
+    }
+
+    /// Shows a place in the summary if that's what's showing, or else the first value there.
+    func showPlace(of node: JSONTree.Node) {
+        guard subject == .document, mode == .summary, let summary = currentSummary else {
+            show(node)
+            return
+        }
+        select(node)
+        summary.reveal(node)
+    }
+
+    func show(_ oddity: DocumentSummary.Oddity) {
+        guard let summary = currentSummary else { return }
+        if oddity.count == 1 { show(oddity.node) } else { show(ValueFilter(search: summary.summary.filter(oddity), title: summary.title(of: oddity))) }
+        selectedOddity = oddity.id
+    }
+
+    /// Shows the values chosen in the summary, with what's around them.
+    func show(_ filter: ValueFilter) {
+        subject = .document
+        if !searchText.isEmpty { searchText = "" }
+        if mode != .tree { mode = .tree }
+        apply(filter, selectsFirst: true)
+    }
+
+    private func apply(_ filter: ValueFilter, selectsFirst: Bool = false) {
+        self.filter = filter
+        guard let rows else { return }
+        slots[.search] = Task {
+            guard let (filtered, total) = await Self.filter(rows, filter.search), !Task.isCancelled, isCurrent, self.filter == filter else { return }
+            guard total > 0 else {
+                clearFilter()
+                return
+            }
+            if selectsFirst, let first = (0..<filtered.count).lazy.map({ filtered[$0] }).first(where: { !filtered.isExpanded($0) }) { selection = first }
+            self.rows = filtered
+            rowChange = nil
+            searchTotal = total
+            if selectsFirst { scrollRequests += 1 }
+        }
+    }
+
+    /// Shows everything in the tree again.
+    func clearFilter() {
+        slots[.search] = nil
+        filter = nil
+        searchTotal = nil
+        rows?.setFilter(nil)
+        rowChange = nil
+        if let selection { reveal(selection) }
+    }
+
+    @concurrent
+    private static func filter(_ rows: TreeRows, _ search: DocumentSummary.Filter) async -> (TreeRows, Int)? {
+        guard let items = try? rows.tree.items(matching: search) else { return nil }
+        var rows = rows
+        rows.setFilter(Array(items.prefix(JSONTree.searchLimit)))
+        return (rows, items.count)
+    }
+
+    // MARK: Seeing the schema through the tree
+
+    /// Whether there's a tree to look through and a schema behind it.
+    var canXRay: Bool { subject == .document && hasSchemaBehindTree }
+    /// Whether the tree shows what the schema allows instead of values. It goes on doing that as the
+    /// schema's own file takes its place, because the tree is still there while it fades.
+    var isXRay: Bool { hasSchemaBehindTree && (keepsXRay || holdsXRay) }
+    private var hasSchemaBehindTree: Bool { mode == .tree && tree != nil && attached?.document != nil }
+
+    /// Adds the keys that could be there to the tree, or takes them away.
+    private func updateXRay() {
+        if isXRay, canXRay, unsetKeys == nil { findUnsetKeys() }
+        guard let rows, let shownRows else { return }
+        let new = xrayed(rows)
+        self.shownRows = new
+        xrayVersion += 1
+        let (before, after) = (shownRows.addedIndexes, new.addedIndexes)
+        rowChange = before.isEmpty == after.isEmpty ? nil : RowChange(rows: before.isEmpty ? after : before, isInsertion: before.isEmpty)
+    }
+
+    private func xrayed(_ rows: TreeRows) -> XRayRows { XRayRows(rows, isXRay ? unsetKeys : nil, full: fullyListed) }
+
+    private func forgetUnsetKeys() {
+        slots[.unset] = nil
+        unsetKeys = nil
+        fullyListed = []
+        updateXRay()
+    }
+
+    /// Lists every key that an object could have and doesn't, and not only the first few.
+    func listAllKeys(of object: JSONTree.Node) {
+        fullyListed.insert(object)
+        updateXRay()
+    }
+
+    private func findUnsetKeys() {
+        guard let tree, isCurrent, let schema = attached?.document else { return }
+        let choices = choicesAreCurrent ? choices : nil
+        // Fast enough to be there when the key goes down.
+        guard tree.source.count > Limits.quickValidation else {
+            unsetKeys = try? UnsetKeys(tree, schema: schema, choices: choices)
+            return
+        }
+        slots[.unset] = Task {
+            guard let found = await Self.unsetKeys(tree, schema, choices), !Task.isCancelled else { return }
+            unsetKeys = found
+            updateXRay()
+        }
+    }
+
+    @concurrent
+    private static func unsetKeys(_ tree: JSONTree, _ schema: SchemaDocument, _ choices: AppliedChoices?) async -> UnsetKeys? {
+        try? UnsetKeys(tree, schema: schema, choices: choices)
     }
 
     // MARK: Schemas
@@ -840,6 +1058,8 @@ final class DocumentSession {
         if let fileURL { DocumentMemory.update(fileURL) { $0.schema = schema } }
         report = nil
         needsValidation = false
+        keepsXRay = false
+        forgetUnsetKeys()
         updateIssues()
         updateNotes()
     }
@@ -915,6 +1135,7 @@ final class DocumentSession {
     private func schemaChanged() {
         choices = nil
         choicesAreCurrent = false
+        forgetUnsetKeys()
         validate()
         updateNotes()
     }
@@ -989,6 +1210,7 @@ final class DocumentSession {
                 report = result
                 choices = result.choices
                 choicesAreCurrent = true
+                if attached?.document?.hasChoices == true { forgetUnsetKeys() }
                 updateIssues()
             }
             // Those that waited for the choices, or can say more with them.
@@ -1117,11 +1339,14 @@ final class DocumentSession {
     }
 
     /// Makes a change to the tree. The edit must come from the current ``tree``.
-    func apply(_ edit: TextEdit?, name: String) {
+    ///
+    /// - Parameter path: Where the edit puts a value, to select it.
+    func apply(_ edit: TextEdit?, name: String, selecting path: JSONPath? = nil) {
         guard let edit, canEditTree else {
             Platform.beep()
             return
         }
+        added = path
         if isReadOnlyText {
             replaceText(with: analysis.source.replacing(edit.range, with: edit.replacement), name: name)
         } else {
@@ -1190,6 +1415,24 @@ final class DocumentSession {
 /// Rows that appeared or went away, for a list to animate.
 struct RowChange: Equatable {
     let id = UUID()
-    var rows: Range<Int>
+    /// Where they are now, or where they were.
+    var rows: IndexSet
     var isInsertion: Bool
+
+    /// How many more rows there are than before.
+    var difference: Int { isInsertion ? rows.count : -rows.count }
+
+    /// Where a row that was there before is now. For one that went away, the next one that stayed.
+    func row(_ row: Int) -> Int {
+        var row = row
+        if isInsertion {
+            for added in rows {
+                guard added <= row else { break }
+                row += 1
+            }
+            return row
+        }
+        while rows.contains(row) { row += 1 }
+        return row - rows.count(in: 0..<row)
+    }
 }

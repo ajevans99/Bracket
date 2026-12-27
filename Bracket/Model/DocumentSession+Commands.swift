@@ -18,6 +18,11 @@ extension DocumentSession {
     }
 
     func copy(_ what: Copied, of node: JSONTree.Node? = nil) {
+        // There, a path is to all the values in a place.
+        if what == .path, node == nil, subject == .document, mode == .summary, let summary = currentSummary, let place = summary.selection {
+            Platform.copy(summary.summary.path(place))
+            return
+        }
         guard let tree, let node = node ?? selection, node < tree.count else {
             Platform.beep()
             return

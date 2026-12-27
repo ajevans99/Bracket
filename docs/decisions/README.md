@@ -17,3 +17,4 @@ and what follows. When a decision changes, add a record that replaces it.
 | [0010](0010-typing-and-fixes.md) | Suggest and fix from the schema, with everything decided in the engine |
 | [0011](0011-folding-and-pinned-lines.md) | Fold whole lines, and pin the keys that lead to what's on screen |
 | [0012](0012-schemas-in-several-files.md) | Read a schema's other files as one with it, and download only when asked |
+| [0013](0013-summary-and-x-ray.md) | Lay items on top of each other to see them all, and show the schema through the tree |

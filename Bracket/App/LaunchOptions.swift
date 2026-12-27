@@ -4,7 +4,7 @@ import Foundation
 enum LaunchOptions {
     nonisolated private static var defaults: UserDefaults { .standard }
 
-    /// `-BracketMode text|tree|outline` opens documents that way.
+    /// `-BracketMode text|tree|outline|summary` opens documents that way.
     static var mode: DocumentSession.Mode? { defaults.string(forKey: "BracketMode").flatMap(DocumentSession.Mode.init) }
 
     /// `-BracketInspector YES` opens documents with the inspector showing.
@@ -20,7 +20,7 @@ enum LaunchOptions {
     /// needs permission. In the simulator, nothing else does.
     nonisolated static var asksForFolders: Bool { defaults.bool(forKey: "BracketAsksForFolders") }
 
-    /// `-BracketShow palette|navigator|draft|settings|schema|compare` shows that with the sample, and a
+    /// `-BracketShow palette|navigator|draft|settings|schema|compare|xray` shows that with the sample, and a
     /// JSON Pointer such as `/items/0` shows that value in the inspector.
     static var initialPane: String? { defaults.string(forKey: "BracketShow") }
 }

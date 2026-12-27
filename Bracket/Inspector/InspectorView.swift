@@ -43,11 +43,14 @@ struct InspectorView: View {
 
     private var title: String {
         if let line = outline?.selectedLine { return line.item.name }
+        if pane == .value, let summary, let row = summary.selectedRow { return PlaceInspector.title(summary.summary, row) ?? session.fileName }
         guard pane == .value, let tree = session.tree, let selection = session.selection, selection < tree.count else { return session.fileName }
         return tree.key(selection) ?? (selection == JSONTree.root ? session.fileName : String(localized: "Item \(tree.ordinal(selection).formatted())"))
     }
 
     private var outline: SchemaOutlineModel? { session.outlineShowing }
+    /// The summary, while it's showing.
+    private var summary: SummaryModel? { session.subject == .document && session.mode == .summary ? session.currentSummary : nil }
 
     @ViewBuilder private var content: some View {
         if let outline {
@@ -61,7 +64,9 @@ struct InspectorView: View {
             Group {
                 switch pane {
                 case .value:
-                    if let tree = session.tree, let selection = session.selection, selection < tree.count {
+                    if let summary, let row = summary.selectedRow {
+                        PlaceInspector(session: session, model: summary, summary: summary.summary, row: row, isSheet: isSheet)
+                    } else if let tree = session.tree, let selection = session.selection, selection < tree.count {
                         ValueInspector(session: session, tree: tree, node: selection, isSheet: isSheet)
                     } else {
                         ContentUnavailableView("No Selection", systemImage: "curlybraces", description: Text("Select a value to see its details."))
@@ -458,7 +463,7 @@ private struct RuleInspector: View {
 }
 
 /// What a schema says about the values it applies to.
-private struct RuleSections: View {
+struct RuleSections: View {
     var schema: SchemaDocument
     var node: JSONTree.Node
     /// More that applies to the same value, such as the choice it fits.
@@ -580,7 +585,7 @@ private struct DocumentInspector: View {
 // MARK: - Pieces
 
 /// Something short with a button to copy it.
-private struct CopyRow: View {
+struct CopyRow: View {
     var title: String
     var text: String
 

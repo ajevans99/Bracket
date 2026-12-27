@@ -7,12 +7,14 @@ struct SidebarView: View {
     /// Called after something is chosen, to put away the sheet the sidebar is in on iPhone.
     var onChoose: () -> Void = {}
     @AppStorage("ShowsProblems") private var showsProblems = true
+    @AppStorage("ShowsUnusual") private var showsUnusual = true
     @AppStorage("ShowsContents") private var showsContents = true
 
     private enum Item: Hashable {
         case document, schema
         case schemaFile(SchemaFiles.Item.ID)
         case issue(Issue.ID)
+        case oddity(DocumentSummary.Oddity.ID)
         case value(JSONTree.Node)
     }
 
@@ -26,6 +28,8 @@ struct SidebarView: View {
             }
             if !session.isSchema { schemaSection } else if !session.ownFiles.items.isEmpty { referencesSection }
             if !session.issues.isEmpty { problemsSection }
+            // From before the last change until there's a new one, so that what's below doesn't jump while typing.
+            if session.tree != nil, let summary = session.summary?.summary, !summary.oddities.isEmpty { unusualSection(summary) }
             if !contents.isEmpty { contentsSection }
         }
         .listStyle(.sidebar)
@@ -39,6 +43,9 @@ struct SidebarView: View {
                 return session.schemaFiles?.items.first { related.isAt($0) }.map { .schemaFile($0.id) }
             }
             if let issue = session.selectedIssue { return .issue(issue) }
+            if let oddity = session.selectedOddity { return .oddity(oddity) }
+            // In the summary, a place stands for more than its first value.
+            if session.mode == .summary { return .document }
             if let tree = session.tree, let selection = session.selection, let top = Self.topLevel(selection, in: tree), contents.contains(top) {
                 return .value(top)
             }
@@ -53,7 +60,8 @@ struct SidebarView: View {
                 session.subject = .schema
             case .schemaFile(let id)?: if let item = session.schemaFiles?.items.first(where: { $0.id == id }) { session.showSchemaFile(item) }
             case .issue(let id)?: if let issue = session.issues.first(where: { $0.id == id }) { session.show(issue) }
-            case .value(let node)?: session.show(node)
+            case .oddity(let id)?: if let oddity = session.currentSummary?.summary.oddities.first(where: { $0.id == id }) { session.show(oddity) }
+            case .value(let node)?: session.showPlace(of: node)
             case nil: return
             }
             onChoose()
@@ -154,6 +162,26 @@ struct SidebarView: View {
         }
     }
 
+    // MARK: Unusual values
+
+    private static let unusualLimit = 50
+
+    /// What's found while making the summary, listed like problems because they're also worth a look.
+    private func unusualSection(_ summary: DocumentSummary) -> some View {
+        Section(isExpanded: $showsUnusual) {
+            ForEach(summary.oddities.prefix(Self.unusualLimit)) { oddity in
+                OddityRow(summary: summary, oddity: oddity)
+                    .tag(Item.oddity(oddity.id))
+            }
+            if summary.oddities.count > Self.unusualLimit {
+                Text("And \((summary.oddities.count - Self.unusualLimit).formatted()) more")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Unusual (\(summary.oddities.count.formatted()))")
+        }
+    }
+
     // MARK: Contents
 
     private static let contentsLimit = 200
@@ -251,6 +279,31 @@ private struct IssueRow: View {
         }
         .accessibilityElement(children: .combine)
     }
+}
+
+private struct OddityRow: View {
+    var summary: DocumentSummary
+    var oddity: DocumentSummary.Oddity
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: summary.message(oddity))
+                    .lineLimit(4)
+                Text(verbatim: place)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+        } icon: {
+            Image(systemName: DocumentSummary.Oddity.symbolName)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Exactly where, when there's one.
+    private var place: String { oddity.count == 1 ? summary.tree.path(oddity.node).expression : summary.path(oddity.place) }
 }
 
 private struct ContentsRow: View {

@@ -13,6 +13,8 @@ struct RowList<Row: View>: UIViewRepresentable {
     var change: RowChange?
     var scrollRequests = 0
     var isSelectable = true
+    /// Whether one row can be selected.
+    var canSelect: (Int) -> Bool = { _ in true }
     var onSelect: (Int) -> Void = { _ in }
     var onActivate: (Int) -> Void = { _ in }
     /// Opens (`true`) or closes a row, for the arrow keys.
@@ -35,7 +37,7 @@ struct RowList<Row: View>: UIViewRepresentable {
         #if !os(visionOS)
         table.keyboardDismissMode = .onDrag
         #endif
-        table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
+        table.register(RowCell.self, forCellReuseIdentifier: "row")
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
         context.coordinator.table = table
@@ -54,6 +56,8 @@ struct RowList<Row: View>: UIViewRepresentable {
         private var shownVersion: AnyHashable?
         private var shownChange: UUID?
         private var shownScrollRequests = 0
+        /// Only the latest request counts, because one row can't be kept in view while going to another.
+        private var scrolling: Task<Void, Never>?
 
         init(list: RowList) { self.list = list }
 
@@ -61,20 +65,25 @@ struct RowList<Row: View>: UIViewRepresentable {
             self.list = list
             guard let table else { return }
             if table.rowHeight != list.rowHeight { table.rowHeight = list.rowHeight }
-            if let change = list.change, change.id != shownChange, abs(list.count - shownCount) == change.rows.count, change.rows.count < 300,
-                table.window != nil
-            {
+            if let change = list.change, change.id != shownChange, list.count - shownCount == change.difference, table.window != nil {
                 shownChange = change.id
                 shownCount = list.count
-                let paths = change.rows.map { IndexPath(row: $0, section: 0) }
-                if change.isInsertion { table.insertRows(at: paths, with: .fade) } else { table.deleteRows(at: paths, with: .fade) }
-                for path in table.indexPathsForVisibleRows ?? [] {
-                    if let cell = table.cellForRow(at: path) { configure(cell, path.row) }
+                let top = topRow
+                if change.rows.count < 300, change.rows.first ?? .max > top?.row ?? 0 {
+                    let paths = change.rows.map { IndexPath(row: $0, section: 0) }
+                    if change.isInsertion { table.insertRows(at: paths, with: .fade) } else { table.deleteRows(at: paths, with: .fade) }
+                    reloadVisible()
+                } else {
+                    table.reloadData()
+                    if let top { scroll(change.row(top.row), to: top.offset) }
                 }
-            } else if shownCount != list.count || shownVersion != list.version {
+            } else if shownCount != list.count {
                 shownCount = list.count
                 shownChange = list.change?.id
                 table.reloadData()
+            } else if shownVersion != list.version {
+                shownChange = list.change?.id
+                reloadVisible()
             }
             shownVersion = list.version
             guard list.isSelectable else { return }
@@ -86,16 +95,42 @@ struct RowList<Row: View>: UIViewRepresentable {
             }
             if list.scrollRequests != shownScrollRequests {
                 shownScrollRequests = list.scrollRequests
+                scrolling?.cancel()
                 if let selection = list.selection {
                     // The first time, the table has yet to get its size and its place under the bars.
-                    Task {
+                    scrolling = Task {
                         for _ in 0..<20 {
-                            if self.scroll(to: selection) { break }
+                            guard !Task.isCancelled, !self.scroll(to: selection) else { return }
                             try? await Task.sleep(for: .milliseconds(25))
                         }
                     }
                 }
             }
+        }
+
+        /// The first row that isn't under the bar above, and how far down from there it starts.
+        private var topRow: (row: Int, offset: CGFloat)? {
+            guard let table else { return nil }
+            let top = table.contentOffset.y + table.adjustedContentInset.top
+            guard let path = table.indexPathForRow(at: CGPoint(x: table.bounds.midX, y: max(top, 0))) else { return nil }
+            return (path.row, table.rectForRow(at: path).minY - top)
+        }
+
+        /// Puts a row back where it was in view, after rows above it came or went.
+        private func scroll(_ row: Int, to offset: CGFloat) {
+            guard let table, row < table.numberOfRows(inSection: 0) else { return }
+            table.layoutIfNeeded()
+            let inset = table.adjustedContentInset
+            let highest = -inset.top
+            let lowest = max(table.contentSize.height + inset.bottom - table.bounds.height, highest)
+            table.contentOffset.y = min(max(table.rectForRow(at: IndexPath(row: row, section: 0)).minY - offset - inset.top, highest), lowest)
+        }
+
+        /// Shows what's new in the rows in view, and in those made ready beyond them.
+        private func reloadVisible() {
+            guard let table, let visible = table.indexPathsForVisibleRows, let first = visible.first, let last = visible.last else { return }
+            let rows = max(first.row - 20, 0)..<min(last.row + 20, list.count)
+            table.reconfigureRows(at: rows.map { IndexPath(row: $0, section: 0) })
         }
 
         /// Returns whether the row was already in view, or can't be.
@@ -132,9 +167,17 @@ struct RowList<Row: View>: UIViewRepresentable {
             return cell
         }
 
+        func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
+            indexPath.row < list.count && list.canSelect(indexPath.row) ? indexPath : nil
+        }
+
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) { list.onSelect(indexPath.row) }
 
-        func tableView(_ tableView: UITableView, performPrimaryActionForRowAt indexPath: IndexPath) { list.onActivate(indexPath.row) }
+        func tableView(_ tableView: UITableView, performPrimaryActionForRowAt indexPath: IndexPath) {
+            // For a row that can't be selected, the path is empty, and asking for its row would crash.
+            guard indexPath.count == 2, list.canSelect(indexPath.row) else { return }
+            list.onActivate(indexPath.row)
+        }
 
         func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
             let actions = list.actions(indexPath.row)
@@ -157,8 +200,8 @@ struct RowList<Row: View>: UIViewRepresentable {
             guard let table else { return }
             let current = table.indexPathForSelectedRow?.row
             switch key {
-            case .up: move(to: (current ?? 1) - 1)
-            case .down: move(to: (current ?? -1) + 1)
+            case .up: move(from: current ?? 1, by: -1)
+            case .down: move(from: current ?? -1, by: 1)
             case .left: if let current { list.onExpand(current, false) }
             case .right: if let current { list.onExpand(current, true) }
             case .activate: if let current { list.onActivate(current) }
@@ -166,7 +209,9 @@ struct RowList<Row: View>: UIViewRepresentable {
             }
         }
 
-        private func move(to row: Int) {
+        private func move(from start: Int, by step: Int) {
+            var row = start + step
+            while (0..<list.count).contains(row), !list.canSelect(row) { row += step }
             guard let table, (0..<list.count).contains(row) else { return }
             table.selectRow(at: IndexPath(row: row, section: 0), animated: false, scrollPosition: .none)
             table.scrollToRow(at: IndexPath(row: row, section: 0), at: .none, animated: false)
@@ -175,11 +220,19 @@ struct RowList<Row: View>: UIViewRepresentable {
     }
 }
 
+/// A row that goes under the bars without making room for them. Otherwise what's in it is squeezed into
+/// the part that isn't covered.
+private final class RowCell: UITableViewCell {
+    override var safeAreaInsets: UIEdgeInsets { .zero }
+}
+
 final class RowTableView: UITableView {
     enum Key { case up, down, left, right, activate, delete }
     var onKey: ((Key) -> Void)?
 
     override var canBecomeFirstResponder: Bool { true }
+    /// The bars are taken care of by ``UIKit/UIScrollView/setBarInsets(_:)``.
+    override var safeAreaInsets: UIEdgeInsets { .zero }
 
     override var keyCommands: [UIKeyCommand]? {
         let inputs = [

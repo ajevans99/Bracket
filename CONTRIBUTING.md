@@ -27,9 +27,9 @@ These launch arguments open Bracket in a particular state:
 | Argument | Effect |
 |---|---|
 | `-BracketOpenSample YES` | Opens the sample order and its schema (Mac) |
-| `-BracketMode text`, `tree`, or `outline` | Opens documents that way |
+| `-BracketMode text`, `tree`, `summary`, or `outline` | Opens documents that way |
 | `-BracketInspector YES` | Shows the inspector |
-| `-BracketShow palette`, `navigator`, `draft`, `settings`, `schema`, `compare`, or `problem` | Shows that when a document opens |
+| `-BracketShow palette`, `navigator`, `draft`, `settings`, `schema`, `compare`, `problem`, or `xray` | Shows that when a document opens |
 | `-BracketAsksForFolders YES` | Treats Bracket's own files as if they needed permission, to try that in the simulator |
 
 In the simulator, creating a document sometimes ends with "Unable to Import Document
@@ -52,6 +52,7 @@ cd BracketCore && swift run -c release bracket-bench 100 --write /tmp/big.json
 | `Bracket/Document` | Reading and writing files |
 | `Bracket/Editor` | The text editor, on AppKit and UIKit |
 | `Bracket/Tree` | Rows for the tree and the read-only text view, on AppKit and UIKit |
+| `Bracket/Summary` | The summary, and what the inspector says about a row in it |
 | `Bracket/Theme` | Themes, highlight rules, and what they apply to |
 | `Bracket/Schema`, `Compare`, `Palette`, `Inspector`, `Views` | The rest of the interface, in SwiftUI |
 | `Bracket/Platform` | What differs between AppKit and UIKit |

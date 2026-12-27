@@ -31,60 +31,79 @@ struct TreeView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let rows = session.rows {
+        if let shown = session.shownRows {
+            let isXRay = session.isXRay
             UnderBars {
                 RowList(
-                    count: rows.count,
+                    count: shown.count,
                     rowHeight: scaledRowHeight,
                     version: AnyHashable(
                         TreeVersion(
-                            rows: rows, issues: session.issues, notes: session.notesVersion, appearance: Appearance.shared.version,
-                            matcher: session.matcher)),
-                    selection: session.selection.flatMap { rows.row(of: $0) },
+                            rows: shown, issues: session.issues, notes: session.notesVersion, appearance: Appearance.shared.version,
+                            matcher: session.matcher, isXRay: isXRay, xray: session.xrayVersion)),
+                    selection: session.selection.flatMap { shown.rows.row(of: $0) }.map(shown.index),
                     change: session.rowChange,
                     scrollRequests: session.scrollRequests,
-                    onSelect: { session.select(rows[$0]) },
-                    onActivate: { row in
-                        if rows.isExpandable(rows[row]) {
-                            session.toggle(row: row)
-                        } else {
-                            #if os(macOS)
-                            session.showsInspector = true
-                            #endif
-                        }
-                    },
-                    onExpand: { expand(rows, $0, $1) },
-                    onDelete: { session.remove(rows[$0]) },
-                    actions: { session.actions(for: rows[$0]) }
-                ) { row, isEmphasized in
-                    TreeRow(
-                        rows: rows, node: rows[row], issues: session.issueNodes, notes: session.notes?[rows[row]] ?? [], matcher: session.matcher,
-                        isEmphasized: isEmphasized
-                    ) { session.toggle(row: row) }
+                    canSelect: { shown.treeRow(at: $0) != nil },
+                    onSelect: { if case .value(let node) = shown[$0] { session.select(node) } },
+                    onActivate: { rowActivated(shown, $0) },
+                    onExpand: { if let row = shown.treeRow(at: $0) { expand(shown.rows, row, $1) } },
+                    onDelete: { if case .value(let node) = shown[$0] { session.remove(node) } },
+                    actions: { actions(shown[$0]) }
+                ) { index, isEmphasized in
+                    row(shown, index, isEmphasized: isEmphasized, isXRay: isXRay)
                 }
             }
             .overlay {
                 if session.searchTotal == 0 { ContentUnavailableView.search(text: session.searchText) }
             }
-        } else if session.analysis.isBlank {
-            ContentUnavailableView {
-                Label("Empty Document", systemImage: "curlybraces")
-            } description: {
-                Text("Type or paste JSON as text to see its tree.")
-            } actions: {
-                Button("Show Text") { session.mode = .text }
-            }
-        } else if let issue = session.issues.first {
-            ContentUnavailableView {
-                Label("Not Valid JSON", systemImage: "exclamationmark.triangle")
-            } description: {
-                Text("\(issue.place): \(issue.message)")
-            } actions: {
-                if !session.isReadOnlyText { Button("Show in Text") { session.show(issue) } }
-            }
+            #if os(macOS)
+            .modifier(XRayKey(session: session))
+            #endif
         } else {
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            TreeUnavailable(session: session, description: Text("Type or paste JSON as text to see its tree."))
+        }
+    }
+
+    @ViewBuilder private func row(_ shown: XRayRows, _ index: Int, isEmphasized: Bool, isXRay: Bool) -> some View {
+        switch shown[index] {
+        case .value(let node):
+            TreeRow(
+                rows: shown.rows, node: node, issues: session.issueNodes, notes: session.notes?[node] ?? [], matcher: session.matcher,
+                isEmphasized: isEmphasized, xray: isXRay ? session.xray(of: node) : nil
+            ) { if let row = shown.treeRow(at: index) { session.toggle(row: row) } }
+        case .unset(let key, let object):
+            UnsetRow(key: key, allowance: session.allowance(for: key), depth: shown.rows.tree.depth(object) + 1) {
+                session.add(key, to: object)
+            }
+            .disabled(!session.canEditTree)
+        case .more(let count, let object):
+            Button(count == 1 ? "1 more key" : "\(count.formatted()) more keys") { session.listAllKeys(of: object) }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.tint)
+                .padding(.leading, TreeRow.leading(depth: shown.rows.tree.depth(object) + 1) + 22)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
+    }
+
+    private func rowActivated(_ shown: XRayRows, _ index: Int) {
+        switch shown[index] {
+        case .value(let node) where shown.rows.isExpandable(node): if let row = shown.treeRow(at: index) { session.toggle(row: row) }
+        case .value:
+            #if os(macOS)
+            session.showsInspector = true
+            #endif
+        case .unset(let key, let object): session.add(key, to: object)
+        case .more(_, let object): session.listAllKeys(of: object)
+        }
+    }
+
+    private func actions(_ row: XRayRows.Row) -> [ValueAction] {
+        switch row {
+        case .value(let node): session.actions(for: node)
+        case .unset(let key, let object):
+            session.canEditTree ? [ValueAction(title: String(localized: "Add “\(key.name)”"), symbolName: "plus") { session.add(key, to: object) }] : []
+        case .more: []
         }
     }
 
@@ -101,6 +120,36 @@ struct TreeView: View {
     }
 }
 
+/// Why there's no tree, or nothing made from it, to show: the document is empty, isn't JSON, or is being read.
+struct TreeUnavailable: View {
+    var session: DocumentSession
+    /// What to do about an empty document.
+    var description: Text
+
+    var body: some View {
+        if session.analysis.isBlank {
+            ContentUnavailableView {
+                Label("Empty Document", systemImage: "curlybraces")
+            } description: {
+                description
+            } actions: {
+                Button("Show Text") { session.mode = .text }
+            }
+        } else if session.tree == nil, let issue = session.issues.first {
+            ContentUnavailableView {
+                Label("Not Valid JSON", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text("\(issue.place): \(issue.message)")
+            } actions: {
+                if !session.isReadOnlyText { Button("Show in Text") { session.show(issue) } }
+            }
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
 /// What tells one state of the rows from another, without comparing them all.
 nonisolated private struct TreeVersion: Hashable {
     private var tree: Int
@@ -110,11 +159,15 @@ nonisolated private struct TreeVersion: Hashable {
     private var notes: Int
     private var appearance: Int
     private var matcher: HighlightMatcher
+    private var isXRay: Bool
+    private var xray: Int
 
-    init(rows: TreeRows, issues: [Issue], notes: Int, appearance: Int, matcher: HighlightMatcher) {
-        tree = rows.tree.source.bytes.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) }
+    init(rows: XRayRows, issues: [Issue], notes: Int, appearance: Int, matcher: HighlightMatcher, isXRay: Bool, xray: Int) {
+        tree = rows.rows.tree.source.bytes.withUnsafeBufferPointer { Int(bitPattern: $0.baseAddress) }
         count = rows.count
-        isFiltered = rows.isFiltered
+        isFiltered = rows.rows.isFiltered
+        self.isXRay = isXRay
+        self.xray = xray
         self.issues = issues
         self.notes = notes
         self.appearance = appearance
@@ -123,20 +176,26 @@ nonisolated private struct TreeVersion: Hashable {
 }
 
 /// A key or index, and its value or how much is in it.
-private struct TreeRow: View {
+struct TreeRow: View {
     var rows: TreeRows
     var node: JSONTree.Node
     var issues: [JSONTree.Node: Issue.Severity]
     var notes: ValueNotes
     var matcher: HighlightMatcher
     var isEmphasized: Bool
+    /// What the schema says, while that's showing instead of the value.
+    var xray: SchemaXRay?
     var toggle: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     #if os(macOS)
     private static let indent: CGFloat = 16
     #else
     private static let indent: CGFloat = 18
     #endif
+
+    /// Where a row's chevron is.
+    static func leading(depth: Int) -> CGFloat { CGFloat(min(depth, 40)) * indent }
 
     var body: some View {
         let tree = rows.tree
@@ -148,17 +207,29 @@ private struct TreeRow: View {
             key(isDim: isDim)
                 .bold(effect == .bold)
                 .layoutPriority(1)
-            if kind.isContainer {
-                Text(TreeCount.text(tree.childCount(node), kind))
-                    .foregroundStyle(style(.secondary))
-                if !rows.isExpanded(node), let summary = summary {
-                    Text(summary)
-                        .foregroundStyle(style(.tertiary))
+            ZStack(alignment: .leading) {
+                if let xray {
+                    AllowanceText(allowance: xray.allowance, isEmphasized: isEmphasized)
+                        .transition(.opacity)
+                } else {
+                    HStack(spacing: 6) {
+                        if kind.isContainer {
+                            Text(TreeCount.text(tree.childCount(node), kind))
+                                .foregroundStyle(style(.secondary))
+                            if !rows.isExpanded(node), let summary = summary {
+                                Text(summary)
+                                    .foregroundStyle(style(.tertiary))
+                            }
+                        } else {
+                            PlainValue(tree: tree, node: node, isDim: isDim, isBold: effect == .bold, isEmphasized: isEmphasized)
+                        }
+                    }
+                    .transition(.opacity)
                 }
-            } else {
-                plainValue(kind, isDim: isDim, isBold: effect == .bold)
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: xray != nil)
             Spacer(minLength: 4)
+            if xray?.isRequired == true { RequiredLabel(isEmphasized: isEmphasized) }
             if Appearance.shared.shows(.notes), let label = notes.label {
                 Text(label)
                     .font(.caption)
@@ -181,7 +252,7 @@ private struct TreeRow: View {
                     .padding(.vertical, 2)
             }
         }
-        .padding(.leading, CGFloat(min(tree.depth(node), 40)) * Self.indent)
+        .padding(.leading, Self.leading(depth: tree.depth(node)))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
@@ -210,25 +281,6 @@ private struct TreeRow: View {
         }
     }
 
-    /// Text, a number, or the like, and what it stands for.
-    @ViewBuilder private func plainValue(_ kind: JSONKind, isDim: Bool, isBold: Bool) -> some View {
-        let appearance = Appearance.shared
-        let part = JSONPalette.part(for: kind)
-        let meaning = rows.tree.recognized(node)
-        if case .color(let color, let opacity)? = meaning, appearance.shows(.swatches) { ColorSwatch(color: color, opacity: opacity) }
-        Text(verbatim: value)
-            .fontWeight(appearance.theme[part].bold || isBold ? .semibold : nil)
-            .italic(appearance.theme[part].italic)
-            .underline(meaning?.isLink == true)
-            .foregroundStyle(isEmphasized ? AnyShapeStyle(.white) : AnyShapeStyle(JSONPalette.color(isDim ? .punctuation : part)))
-        if case .date(let date, let hasTime)? = meaning, appearance.shows(.dates) {
-            Text(ReadableDate.text(date, hasTime: hasTime))
-                .foregroundStyle(style(.secondary))
-                // Easier to read than the value, which is cut short first.
-                .layoutPriority(0.5)
-        }
-    }
-
     @ViewBuilder private func key(isDim: Bool) -> some View {
         if let key = rows.tree.key(node) {
             let look = Appearance.shared.theme[.key]
@@ -248,11 +300,6 @@ private struct TreeRow: View {
         }
     }
 
-    private var value: String {
-        let (text, isTruncated) = rows.tree.source.prefix(of: rows.tree.range(node), limit: 400)
-        return isTruncated ? text + "…" : text
-    }
-
     /// The first few plain values in a closed container, to tell items apart.
     private var summary: String? {
         let tree = rows.tree
@@ -268,6 +315,44 @@ private struct TreeRow: View {
 
     private func style(_ style: HierarchicalShapeStyle, onSelection opacity: Double = 0.75) -> AnyShapeStyle {
         isEmphasized ? AnyShapeStyle(.white.opacity(opacity)) : AnyShapeStyle(style)
+    }
+}
+
+/// Text, a number, or the like, and what it stands for.
+struct PlainValue: View {
+    var tree: JSONTree
+    var node: JSONTree.Node
+    var isDim = false
+    var isBold = false
+    var isEmphasized = false
+    var underlinesLinks = true
+    /// For the value, and not what's said about it.
+    var font: Font?
+
+    var body: some View {
+        let appearance = Appearance.shared
+        let part = JSONPalette.part(for: tree.kind(node))
+        let meaning = tree.recognized(node)
+        HStack(spacing: 6) {
+            if case .color(let color, let opacity)? = meaning, appearance.shows(.swatches) { ColorSwatch(color: color, opacity: opacity) }
+            Text(verbatim: value)
+                .font(font)
+                .fontWeight(appearance.theme[part].bold || isBold ? .semibold : nil)
+                .italic(appearance.theme[part].italic)
+                .underline(underlinesLinks && meaning?.isLink == true)
+                .foregroundStyle(isEmphasized ? AnyShapeStyle(.white) : AnyShapeStyle(JSONPalette.color(isDim ? .punctuation : part)))
+            if case .date(let date, let hasTime)? = meaning, appearance.shows(.dates) {
+                Text(ReadableDate.text(date, hasTime: hasTime))
+                    .foregroundStyle(isEmphasized ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.secondary))
+                    // Easier to read than the value, which is cut short first.
+                    .layoutPriority(0.5)
+            }
+        }
+    }
+
+    private var value: String {
+        let (text, isTruncated) = tree.source.prefix(of: tree.range(node), limit: 400)
+        return isTruncated ? text + "…" : text
     }
 }
 
