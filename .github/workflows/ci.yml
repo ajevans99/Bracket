@@ -61,8 +61,12 @@ jobs:
           grep -q 'flags=.*runtime' "$RUNNER_TEMP/codesign.txt"
           codesign --display --entitlements - --xml "$app" > "$RUNNER_TEMP/entitlements.plist"
           [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$RUNNER_TEMP/entitlements.plist")" = true ]
-          # The app never goes online (docs/decisions/0004-schemas-and-references.md).
-          ! grep -q 'com.apple.security.network' "$RUNNER_TEMP/entitlements.plist"
+          # It goes online only to download a schema someone asked for (docs/decisions/0012-schemas-in-several-files.md).
+          if grep -q 'com.apple.security.network.server' "$RUNNER_TEMP/entitlements.plist"; then exit 1; fi
+          if grep -rlE 'URLSession|NWConnection|WKWebView|import Network' Bracket BracketCore/Sources | grep -v '/SchemaDownloads.swift$'; then
+            echo "::error::Only SchemaDownloads.swift may connect to anything."
+            exit 1
+          fi
       # The image includes the iOS and visionOS SDKs, and building for a generic device needs no
       # simulator.
       - name: Build Bracket for iPhone and iPad
