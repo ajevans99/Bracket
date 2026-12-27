@@ -82,7 +82,7 @@ extension DocumentSession {
         guard let tree, node < tree.count else { return [] }
         let kind = tree.kind(node)
         var actions = [ValueAction(title: String(localized: "Copy Value"), symbolName: "doc.on.doc") { self.copy(.value, of: node) }]
-        if case .link(let url)? = tree.recognized(node) {
+        if Platform.opensLinks, case .link(let url)? = tree.recognized(node) {
             actions.insert(ValueAction(title: String(localized: "Open Link"), symbolName: "safari") { Platform.open(url) }, at: 0)
         }
         if tree.keyRange(node) != nil {

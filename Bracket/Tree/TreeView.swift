@@ -92,6 +92,9 @@ struct TreeView: View {
         case .value:
             #if os(macOS)
             session.showsInspector = true
+            #else
+            // With nothing to edit, a tap can only mean a closer look.
+            if session.isReadOnly { session.showsInspector = true }
             #endif
         case .unset(let key, let object): session.add(key, to: object)
         case .more(_, let object): session.listAllKeys(of: object)

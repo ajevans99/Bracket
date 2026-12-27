@@ -47,8 +47,9 @@ for platform in "${platforms[@]}"; do
     rm -rf "$directory"
     mkdir -p "$directory"
 
-    # Exporting signs the app, so the archive needs no certificate or profile. The Mac app is
-    # signed ad hoc to record its entitlements, which exporting keeps; the others have none.
+    # Exporting signs the app, so the archive needs no certificate or profile. It's signed ad hoc to
+    # record its entitlements, which exporting keeps. Xcode does that for the Mac app. For the others
+    # it asks for a profile, so they're signed below.
     settings=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= PROVISIONING_PROFILE_SPECIFIER=)
     [ "$platform" = macOS ] || settings+=(CODE_SIGNING_ALLOWED=NO)
     [ -z "$build_number" ] || settings+=("CURRENT_PROJECT_VERSION=$build_number")
@@ -59,6 +60,13 @@ for platform in "${platforms[@]}"; do
         -destination "generic/platform=$platform" -archivePath "$archive" \
         -derivedDataPath "$RELEASE_DIR/DerivedData" -onlyUsePackageVersionsFromResolvedFile \
         -quiet "${settings[@]}"
+    if [ "$platform" != macOS ]; then
+        app=$archive/Products/Applications/Bracket.app
+        entitlements=$directory/AppGroup.entitlements
+        group=$(plutil -extract BracketAppGroup raw "$app/Info.plist")
+        sed "s/\$(BRACKET_APP_GROUP)/$group/" "$REPO_ROOT/Config/AppGroup.entitlements" >"$entitlements"
+        codesign --sign - --entitlements "$entitlements" "$app/PlugIns/ViewJSON.appex" "$app"
+    fi
     end_group
 
     options=$directory/ExportOptions.plist

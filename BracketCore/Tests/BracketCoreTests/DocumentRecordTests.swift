@@ -78,6 +78,24 @@ struct DocumentRecordTests {
         #expect(records.save(DocumentRecord(path: "/a")).map(\.id) == [old.id])
         #expect(records.records.count == 1)
     }
+
+    @Test("The schemas that documents use are each listed once, the last used first")
+    func schemasInUse() {
+        func record(_ name: String, _ schema: DocumentRecord.Schema?, at time: Double) -> DocumentRecord {
+            DocumentRecord(path: name, used: Date(timeIntervalSince1970: time), schema: schema)
+        }
+        func link(_ path: String, isCopied: Bool = true) -> DocumentRecord.Schema {
+            .file(DocumentRecord.SchemaLink(path: path, bookmark: nil, copied: isCopied ? .now : nil))
+        }
+        var records = DocumentRecords()
+        for record in [
+            record("/may.json", link("/order.json"), at: 1), record("/june.json", link("/order.json"), at: 3),
+            record("/theme.json", link("/schemas/theme.json"), at: 2), record("/gone.json", link("/other.json", isCopied: false), at: 6),
+            record("/orders/drafted.json", .draft("a", isEdited: true), at: 5), record("/detached.json", .detached, at: 7), record("/plain.json", nil, at: 8),
+        ] { _ = records.save(record) }
+        #expect(records.withSchemas.map(\.path) == ["/orders/drafted.json", "/june.json", "/theme.json"])
+        #expect(records.withSchemas.map(\.schemaName) == ["drafted.schema.json", "order.json", "theme.json"])
+    }
 }
 
 @Suite("Finding a document's schema")
@@ -114,4 +132,65 @@ struct SchemaFinderTests {
         // It can't be its own.
         #expect(find("may.json", "may.json") == Self.beside)
     }
+}
+
+@Suite("Likely schemas")
+struct SchemaMatchTests {
+    private func match(_ json: String, _ schema: String, at address: String = "file:///schemas/order.schema.json") throws -> SchemaMatch {
+        let address = try #require(URL(string: address))
+        let part = SchemaPart(address: address, file: address.isFileURL ? address : nil, isDownloaded: !address.isFileURL, tree: try tree(schema))
+        return SchemaMatch(SchemaDocument(part), for: try tree(json))
+    }
+
+    @Test(
+        "Named by $schema",
+        arguments: [
+            ("https://example.com/order", true), ("http://example.com/order#", true), ("./order.schema.json", true), ("../v1/order.schema.json", true),
+            ("https://example.com/other/order.schema.json", false), ("other.json", false), ("https://json-schema.org/draft/2020-12/schema", false),
+        ])
+    func named(name: String, isNamed: Bool) throws {
+        #expect(try match(#"{"$schema": "\#(name)"}"#, #"{"$id": "https://example.com/order"}"#).isNamed == isNamed)
+    }
+
+    @Test func aDownloadGoesByWhereItsFrom() throws {
+        let json = #"{"$schema": "https://example.com/v2/order.json"}"#
+        #expect(try match(json, "{}", at: "https://example.com/v2/order.json").isNamed)
+        #expect(try !match(json, "{}", at: "https://example.com/v1/order.json").isNamed)
+    }
+
+    @Test(
+        "By the keys they share",
+        arguments: [
+            (#"{"properties": {"id": {}, "total": {}}}"#, 1), (#"{"properties": {"id": {}, "total": {}, "note": {}, "tax": {}}}"#, 0.5),
+            (#"{"properties": {"name": {}}}"#, 0), ("{}", 0),
+            // Wherever the schema lists them.
+            (##"{"$ref": "#/$defs/a", "$defs": {"a": {"properties": {"id": {}}, "allOf": [{"properties": {"total": {}}}]}}}"##, 1),
+            (#"{"oneOf": [{"properties": {"name": {}}}, {"properties": {"id": {}, "total": {}}}]}"#, 1),
+        ])
+    func sharedKeys(schema: String, expected: Double) throws {
+        #expect(try match(#"{"id": 1, "total": 2}"#, schema).sharedKeys == expected)
+        // In a list, it's the items that are alike.
+        #expect(try match(#"[{"id": 1, "total": 2}]"#, #"{"items": \#(schema.replacing("#/", with: "#/items/"))}"#).sharedKeys == expected)
+        #expect(try match("[]", #"{"items": \#(schema)}"#).sharedKeys == 0)
+    }
+
+    @Test func aNameCountsForMoreThanKeys() throws {
+        let named = try match(#"{"$schema": "order.schema.json", "id": 1}"#, #"{"properties": {"name": {}}}"#)
+        let alike = try match(#"{"$schema": "order.schema.json", "id": 1}"#, #"{"properties": {"id": {}, "$schema": {}}}"#, at: "file:///schemas/other.json")
+        #expect(alike < named)
+    }
+}
+
+@Suite("Names for JSON from web pages")
+struct SharedNameTests {
+    @Test(arguments: [
+        ("https://example.com/api/orders?page=2", "orders.json"), ("https://example.com/order.JSON#total", "order.JSON"),
+        ("https://example.com/map.geojson", "map.geojson"), ("https://api.example.com/", "api.example.com.json"), ("http://localhost:8080", "localhost.json"),
+        ("https://example.com/v1.2/", "v1.2.json"), ("https://example.com/docs.html", "docs.json"), ("https://example.com/my%20orders", "my orders.json"),
+        ("https://example.com/a%3Ab", "a-b.json"), ("https://example.com/.hidden", "hidden.json"), ("", nil),
+    ])
+    func fromAPage(address: String, expected: String?) { #expect(SharedName.fileName(forPage: address) == expected) }
+
+    @Test(arguments: [(" \n{", true), ("[1", true), ("", false), ("Hello {", false), ("<html>", false), ("12", false)])
+    func whetherItWasMeantAsJSON(text: String, expected: Bool) { #expect(SourceText(text).beginsLikeJSON == expected) }
 }

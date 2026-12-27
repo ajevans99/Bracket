@@ -100,8 +100,9 @@ public enum SchemaCollector {
     /// The most files a schema can be in.
     public static let limit = 500
 
+    /// - Parameter sizeLimit: The most text the files can have in all, in bytes. Those that don't fit are missing.
     /// - Throws: Only `CancellationError`.
-    public static func collect(_ main: SchemaPart, from source: some SchemaSource) async throws -> SchemaDocument {
+    public static func collect(_ main: SchemaPart, from source: some SchemaSource, sizeLimit: Int = .max) async throws -> SchemaDocument {
         var parts = [main]
         var missing: [URL: MissingPart] = [:]
         var nearby: [String: URL]?
@@ -112,13 +113,15 @@ public enum SchemaCollector {
             guard !wanted.isEmpty, parts.count < limit else { return document }
             for address in wanted where parts.count < limit {
                 try Task.checkCancellation()
-                if let reason = await find(address, source, &parts, &nearby) { missing[address] = reason }
+                if let reason = await find(address, source, sizeLimit, &parts, &nearby) { missing[address] = reason }
             }
         }
     }
 
     /// Adds the file with an address to `parts`. Returns why not if it can't.
-    private static func find(_ address: URL, _ source: some SchemaSource, _ parts: inout [SchemaPart], _ nearby: inout [String: URL]?) async -> MissingPart? {
+    private static func find(
+        _ address: URL, _ source: some SchemaSource, _ sizeLimit: Int, _ parts: inout [SchemaPart], _ nearby: inout [String: URL]?
+    ) async -> MissingPart? {
         var isBlocked: URL?
         for candidate in SchemaLocator.candidates(for: address, among: parts) {
             switch await source.read(candidate.file) {
@@ -134,29 +137,31 @@ public enum SchemaCollector {
                     let id = part.id.map(SchemaLocator.key)
                     guard id == SchemaLocator.key(address) || (id == nil && !candidate.needsID) else { continue }
                 }
-                return add(part, to: &parts)
+                return add(part, to: &parts, sizeLimit)
             }
         }
         if !address.isFileURL, !parts[0].isDownloaded, let main = parts[0].file {
             if nearby == nil { nearby = await source.files(around: main) }
             if let file = nearby?[SchemaLocator.key(address)], case .tree(let tree) = await source.read(file) {
-                return add(SchemaPart(address: address, file: file, tree: tree), to: &parts)
+                return add(SchemaPart(address: address, file: file, tree: tree), to: &parts, sizeLimit)
             }
         }
         if let (tree, file) = await source.downloaded(address) {
-            return add(SchemaPart(address: address, file: file, isDownloaded: true, tree: tree), to: &parts)
+            return add(SchemaPart(address: address, file: file, isDownloaded: true, tree: tree), to: &parts, sizeLimit)
         }
         if let isBlocked { return .needsPermission(isBlocked) }
         if SchemaLocator.isWeb(address) { return .web(address) }
         return .notFound(name: address.scheme == "urn" ? address.absoluteString : SchemaPart.name(of: address))
     }
 
-    private static func add(_ part: SchemaPart, to parts: inout [SchemaPart]) -> MissingPart? {
+    private static func add(_ part: SchemaPart, to parts: inout [SchemaPart], _ sizeLimit: Int) -> MissingPart? {
         guard part.tree.kind(JSONTree.root) == .object || part.tree.kind(JSONTree.root) == .boolean else {
             return .unusable(name: part.name, reason: "It isn’t a JSON Schema.")
         }
         if let known = parts.firstIndex(where: { $0.file != nil && $0.file?.standardizedFileURL == part.file?.standardizedFileURL }) {
             parts[known].aliases.append(part.address)
+        } else if parts.reduce(part.tree.source.count, { $0 + $1.tree.source.count }) > sizeLimit {
+            return .unusable(name: part.name, reason: "With it, the schema is too big to use here.")
         } else {
             parts.append(part)
         }

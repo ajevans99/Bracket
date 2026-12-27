@@ -37,6 +37,7 @@ READ AND EDIT
 • Jump to any key or path, and copy a value’s path or JSON Pointer.
 • Keep long numbers and the order of keys exactly as you wrote them.
 • Get a warning when a key is repeated.
+• On iPhone, iPad, and Apple Vision Pro, look at JSON from Safari, Mail, and other apps: tap Share, then View JSON.
 
 CHECK WITH A SCHEMA
 • Attach a JSON Schema, and see problems as you type.
@@ -91,6 +92,8 @@ To try it without a file of your own:
 • Apple Vision Pro: in the document browser, open Order in On My Apple Vision Pro > Bracket.
 
 The sample is an order with four mistakes, which its schema finds. Select one in the sidebar to go to it.
+
+To try View JSON on iPhone, iPad, or Apple Vision Pro, open https://api.github.com/repos/apple/swift-collections in Safari, tap Share, then tap View JSON. It shows the page that Safari loaded, and makes no connections itself.
 ```
 
 ## Screenshots

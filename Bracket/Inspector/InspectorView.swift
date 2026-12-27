@@ -339,11 +339,11 @@ private struct MeaningSection: View {
                             .textSelection(.enabled)
                     }
                     if hasTime { LabeledContent("When") { Text(date, format: .relative(presentation: .named)) } }
-                case .link(let url)?:
+                case .link(let url)? where Platform.opensLinks:
                     Button("Open Link") { Platform.open(url) }
                         .linkButtonStyle()
                         .help(url.absoluteString)
-                case nil: EmptyView()
+                case .link?, nil: EmptyView()
                 }
                 if notes.contains(.isDeprecated) { note("The schema says not to use this key anymore.", "strikethrough") }
                 if notes.contains(.isUnknown) { note("The schema allows this key, and doesn’t list it.", "questionmark.circle") }

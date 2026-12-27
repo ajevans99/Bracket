@@ -37,6 +37,9 @@ In the simulator, creating a document sometimes ends with "Unable to Import Docu
 document browser can't resolve its own bookmark to the new file. The cause isn't known, and it hasn't
 been tried on a device.
 
+To try View JSON, run Bracket in a simulator, open some JSON in Safari, such as
+`https://api.github.com/repos/apple/swift-collections`, and tap Share.
+
 For large files, `bracket-bench` measures the engine and can write the file it uses:
 
 ```sh
@@ -56,6 +59,7 @@ cd BracketCore && swift run -c release bracket-bench 100 --write /tmp/big.json
 | `Bracket/Theme` | Themes, highlight rules, and what they apply to |
 | `Bracket/Schema`, `Compare`, `Palette`, `Inspector`, `Views` | The rest of the interface, in SwiftUI |
 | `Bracket/Platform` | What differs between AppKit and UIKit |
+| `ViewJSON` | View JSON, the action in the share sheet. It's built from the files in `Bracket` too. |
 | `Config` | Build settings. Change them here, not in the project file. |
 
 ## Guidelines
@@ -64,6 +68,8 @@ cd BracketCore && swift run -c release bracket-bench 100 --write /tmp/big.json
 - Keep work that grows with the document off the main actor, and make it stop when it's canceled.
 - Use the system's controls, materials, and sheets rather than drawing your own.
 - Check changes to the interface in light and dark mode, and on every platform they affect.
+- Keep the files in `Bracket` working in View JSON, which can't open links or use `UIApplication.shared`. If one
+  can't be, uncheck ViewJSON for it under Target Membership in Xcode.
 - Write interface text in Apple's style: short, active, and specific.
 - Bracket goes online only to download a schema that someone asked for, in `SchemaDownloads.swift`. Anything
   more needs a decision record first.

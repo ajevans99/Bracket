@@ -64,6 +64,8 @@ final class DocumentSession {
     /// Whether ``analysis`` is of the text as it is now, rather than from before the last change.
     private(set) var isCurrent = true
     private(set) var encoding: FileEncoding
+    /// What to call JSON that was shared from another app, instead of a file's name.
+    @ObservationIgnored private let sharedName: String?
     /// `nil` until the document is saved.
     var fileURL: URL? { didSet { if fileURL != oldValue { fileURLChanged(from: oldValue) } } }
     let editor: EditorModel
@@ -193,8 +195,11 @@ final class DocumentSession {
     /// Whether the file may have been replaced since its bookmark was made.
     @ObservationIgnored private var needsBookmark = true
 
-    init(contents: FileContents, fileURL: URL?) {
+    /// - Parameter sharedName: What the JSON is called if it was shared from another app. Then it's only to
+    ///   look at.
+    init(contents: FileContents, fileURL: URL?, sharedName: String? = nil) {
         encoding = contents.encoding
+        self.sharedName = sharedName
         self.fileURL = fileURL
         let analysis = contents.analysis ?? DocumentAnalysis(source: contents.text, isBlank: contents.text.isBlank)
         let readerReason = Self.readerReason(analysis)
@@ -253,7 +258,9 @@ final class DocumentSession {
     }
 
     var tree: JSONTree? { analysis.tree }
-    var fileName: String { fileURL?.lastPathComponent ?? String(localized: "Untitled") }
+    var fileName: String { fileURL?.lastPathComponent ?? sharedName ?? String(localized: "Untitled") }
+    /// Whether nothing can be changed, because it's JSON that was shared from another app.
+    var isReadOnly: Bool { sharedName != nil }
     var isSchema: Bool { analysis.schema != nil }
     /// Says so when the document is a schema for a version of JSON Schema that Bracket can't check.
     var uncheckedDialect: String? {
@@ -281,7 +288,7 @@ final class DocumentSession {
     /// The undo manager for what's showing, or `nil` for the document's.
     var schemaUndoManager: UndoManager? { subject == .schema && editorShowing != nil ? shownSchema?.undoManager : nil }
     /// Whether values can be changed in the tree now.
-    var canEditTree: Bool { isCurrent && tree != nil }
+    var canEditTree: Bool { isCurrent && tree != nil && !isReadOnly }
 
     // MARK: Reading and writing
 
@@ -853,12 +860,13 @@ final class DocumentSession {
 
     // MARK: Seeing the schema through the tree
 
-    /// Whether there's a tree to look through and a schema behind it.
+    /// Whether there's a tree to look through and a schema behind it. Not when it's read-only, because it's
+    /// mostly for filling a document in.
     var canXRay: Bool { subject == .document && hasSchemaBehindTree }
     /// Whether the tree shows what the schema allows instead of values. It goes on doing that as the
     /// schema's own file takes its place, because the tree is still there while it fades.
     var isXRay: Bool { hasSchemaBehindTree && (keepsXRay || holdsXRay) }
-    private var hasSchemaBehindTree: Bool { mode == .tree && tree != nil && attached?.document != nil }
+    private var hasSchemaBehindTree: Bool { mode == .tree && tree != nil && attached?.document != nil && !isReadOnly }
 
     /// Adds the keys that could be there to the tree, or takes them away.
     private func updateXRay() {
@@ -1028,13 +1036,16 @@ final class DocumentSession {
     }
 
     /// What a draft for this document is called.
-    var draftName: String {
-        (fileURL?.deletingPathExtension().lastPathComponent ?? String(localized: "Untitled")) + ".schema.json"
-    }
+    var draftName: String { DocumentRecord.draftName(for: fileName) }
 
     /// Validates with the schema in a file, now and each time the document is opened.
     func attachSchema(at url: URL) {
         use(AttachedSchema(url: url))
+    }
+
+    /// Validates with a copy of a schema, which can't be changed.
+    func attachSchema(_ text: String, name: String, original: URL) {
+        use(AttachedSchema(builtIn: text, name: name, original: original))
     }
 
     /// Validates with a draft, which is kept with the document until it's saved as a file.
@@ -1184,7 +1195,8 @@ final class DocumentSession {
             updateIssues()
             return
         }
-        guard isRequested || tree.source.count <= Limits.automaticValidation else {
+        let limit = schema == nil ? Limits.automaticValidation : min(Limits.automaticValidation, Limits.schemaSize)
+        guard isRequested || tree.source.count <= limit else {
             needsValidation = true
             // It holds on to the document as it was.
             choices = nil
@@ -1229,7 +1241,7 @@ final class DocumentSession {
             issues.append(
                 Issue(
                     id: 0, severity: .error, message: error.message, place: String(localized: "Line \(error.line), column \(error.column)"), range: error.range,
-                    fix: error.fix)
+                    fix: isReadOnly ? nil : error.fix)
             )
         }
         if let tree {

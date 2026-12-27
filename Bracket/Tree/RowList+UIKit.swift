@@ -224,6 +224,12 @@ struct RowList<Row: View>: UIViewRepresentable {
 /// the part that isn't covered.
 private final class RowCell: UITableViewCell {
     override var safeAreaInsets: UIEdgeInsets { .zero }
+
+    /// The background has the tint in it, which changes while a sheet covers the list.
+    override func tintColorDidChange() {
+        super.tintColorDidChange()
+        setNeedsUpdateConfiguration()
+    }
 }
 
 final class RowTableView: UITableView {

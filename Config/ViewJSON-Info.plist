@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Keys that GENERATE_INFOPLIST_FILE cannot express. Everything else lives in Config/ViewJSON.xcconfig. -->
+	<key>BracketAppGroup</key>
+	<string>$(BRACKET_APP_GROUP)</string>
+	<!-- For Apple Vision Pro, whose asset catalogs can't hold an action's icon. ActionIcon replaces it elsewhere. -->
+	<key>CFBundleIcons</key>
+	<dict>
+		<key>CFBundlePrimaryIcon</key>
+		<dict>
+			<key>CFBundleIconFiles</key>
+			<array>
+				<string>ActionIconVision</string>
+			</array>
+		</dict>
+	</dict>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.ui-services</string>
+		<key>NSExtensionPrincipalClass</key>
+		<string>$(PRODUCT_MODULE_NAME).ViewerController</string>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>NSExtensionJavaScriptPreprocessingFile</key>
+			<string>Page</string>
+			<!--
+			One piece of JSON or text, as a file or not, or the page Safari is showing.
+
+			A dictionary here could only allow every kind of file, such as photos, or no JSON files at all. The
+			last type is what NSExtensionActivationSupportsWebPageWithMaxCount looks for. Apple doesn't document
+			it, so if View JSON goes missing from Safari, look there first.
+			-->
+			<key>NSExtensionActivationRule</key>
+			<string>SUBQUERY (extensionItems, $item, SUBQUERY ($item.attachments, $attachment,
+				ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.json"
+				OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text"
+				OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.active-webpage"
+			).@count == 1).@count == 1</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

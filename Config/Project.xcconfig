@@ -6,8 +6,10 @@ MARKETING_VERSION = 1.0.0
 CURRENT_PROJECT_VERSION = 1
 // Override it in Local.xcconfig to sign with a personal team.
 BRACKET_BUNDLE_IDENTIFIER = us.atlasapps.apps.bracket
+// Where the app keeps what View JSON, its action in the share sheet, reads too. Not on the Mac.
+BRACKET_APP_GROUP = group.$(BRACKET_BUNDLE_IDENTIFIER)
 
-// One target for Mac, iPhone, iPad and Apple Vision Pro. Platform-specific settings use
+// One app target for Mac, iPhone, iPad and Apple Vision Pro. Platform-specific settings use
 // [sdk=…] conditions; platform-specific code uses #if os(…).
 SDKROOT = auto
 SUPPORTED_PLATFORMS = macosx iphoneos iphonesimulator xros xrsimulator
@@ -22,8 +24,17 @@ TARGETED_DEVICE_FAMILY = 1,2,7
 // Apple silicon only.
 ARCHS = arm64
 
+// The app and View JSON are built from the same files, so these can't differ.
 SWIFT_VERSION = 6.0
 SWIFT_STRICT_CONCURRENCY = complete
+SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor
+SWIFT_APPROACHABLE_CONCURRENCY = YES
+SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES
+SWIFT_EMIT_LOC_STRINGS = YES
+STRING_CATALOG_GENERATE_SYMBOLS = YES
+ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor
+// Paler, to show on glass.
+ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME[sdk=xr*] = AccentColorVision
 SWIFT_COMPILATION_MODE[config=Release] = wholemodule
 SWIFT_OPTIMIZATION_LEVEL[config=Debug] = -Onone
 SWIFT_ACTIVE_COMPILATION_CONDITIONS[config=Debug] = DEBUG $(inherited)
