@@ -15,6 +15,7 @@ final class Appearance {
         case guides = "ShowsGuides"
         case depth = "ColorsDepth"
         case notes = "ShowsNotes"
+        case pinned = "PinsLines"
 
         fileprivate var isOnAtFirst: Bool { self != .depth }
     }

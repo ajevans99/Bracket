@@ -33,6 +33,7 @@ struct AttachedSchemaView: View {
             CodeEditor(model: editor, showsLineNumbers: !isCompact, isEditable: !schema.isReadOnly, ownUndoManager: schema.undoManager)
             #endif
         }
+        .overlay(alignment: .top) { PinnedLines(model: editor, showsLineNumbers: !isCompact) }
         .modifier(SuggestionOverlay(model: editor))
     }
 

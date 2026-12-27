@@ -15,3 +15,4 @@ and what follows. When a decision changes, add a record that replaces it.
 | [0008](0008-annotations.md) | Ask the validator which of a schema’s choices apply to a value |
 | [0009](0009-documents-and-their-schemas.md) | One record per document, and find its schema again wherever it went |
 | [0010](0010-typing-and-fixes.md) | Suggest and fix from the schema, with everything decided in the engine |
+| [0011](0011-folding-and-pinned-lines.md) | Fold whole lines, and pin the keys that lead to what's on screen |

@@ -1,5 +1,6 @@
 import BracketCore
 import SwiftUI
+import Synchronization
 
 extension NSAttributedString.Key {
     /// A ``LineExtras``, on the whole of the paragraph it's for.
@@ -208,9 +209,35 @@ enum ReadableDate {
     static func text(_ date: Date, hasTime: Bool) -> String { hasTime ? date.formatted(date: .abbreviated, time: .shortened) : date.formatted(day) }
 }
 
+/// What's after a line that starts something folded, and opens it.
+struct FoldBadge {
+    private let text: NSAttributedString
+    private let font: PlatformFont
+
+    init(text: String, font: PlatformFont) {
+        self.font = font
+        self.text = NSAttributedString(
+            string: text,
+            attributes: [.font: PlatformFont.systemFont(ofSize: (font.pointSize * 0.85).rounded(), weight: .medium), .foregroundColor: JSONPalette.secondary])
+    }
+
+    static func text(for fold: Fold) -> String {
+        "⋯ " + (fold.isObject ? String(localized: "\(fold.count) keys") : String(localized: "\(fold.count) items"))
+    }
+
+    func rect(after textEnd: CGFloat, line: CGRect) -> CGRect {
+        let size = text.size()
+        return CGRect(x: textEnd + 6, y: line.midY - size.height / 2, width: size.width + 10, height: size.height)
+    }
+
+    func draw(in rect: CGRect) { text.draw(at: CGPoint(x: rect.minX + 5, y: rect.minY)) }
+}
+
 /// Draws a paragraph's ``LineExtras``, one line of it at a time.
 struct ExtrasRenderer {
     var extras: LineExtras
+    /// What the line starts, if that's folded. It changes without the text, so it isn't one of the extras.
+    var fold: Fold?
     var font: PlatformFont
 
     /// - Parameters:
@@ -237,7 +264,13 @@ struct ExtrasRenderer {
             path.lineWidth = 0.5
             path.stroke()
         }
-        if isLast, let note = extras.note {
+        if isLast, let fold {
+            let badge = FoldBadge(text: FoldBadge.text(for: fold), font: font)
+            let rect = badge.rect(after: textEnd, line: line)
+            JSONPalette.tertiary.withAlphaComponent(0.25).setFill()
+            path(rect).fill()
+            badge.draw(in: rect)
+        } else if isLast, let note = extras.note {
             let attributes: [NSAttributedString.Key: Any] = [
                 .font: PlatformFont.systemFont(ofSize: (font.pointSize * 0.88).rounded()), .foregroundColor: JSONPalette.secondary,
             ]
@@ -259,6 +292,60 @@ struct ExtrasRenderer {
 }
 
 #if os(macOS)
+/// What's folded, for TextKit to read from any thread.
+nonisolated final class FoldStore: Sendable {
+    private let folds = Mutex(Folds())
+
+    var value: Folds {
+        get { folds.withLock { $0 } }
+        set { folds.withLock { $0 = newValue } }
+    }
+}
+
+/// Leaves out the lines that are folded.
+///
+/// The delegate can do that too, but it's asked about every hidden paragraph, which takes seconds when there
+/// are hundreds of thousands. This goes straight to the end of each fold.
+nonisolated final class FoldingContentStorage: NSTextContentStorage {
+    /// The model's. TextKit doesn't promise to ask on the main thread.
+    private let folds: FoldStore
+
+    init(folds: FoldStore) {
+        self.folds = folds
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func enumerateTextElements(
+        from textLocation: (any NSTextLocation)?, options: NSTextContentManager.EnumerationOptions = [], using block: (NSTextElement) -> Bool
+    ) -> (any NSTextLocation)? {
+        let folds = self.folds.value
+        guard !folds.isEmpty else {
+            return super.enumerateTextElements(from: textLocation, options: options, using: block)
+        }
+        let isReverse = options.contains(.reverse)
+        func offset(_ location: any NSTextLocation) -> Int { self.offset(from: documentRange.location, to: location) }
+        func end(of hidden: NSRange) -> (any NSTextLocation)? {
+            location(documentRange.location, offsetBy: isReverse ? hidden.location : NSMaxRange(hidden))
+        }
+        var start = textLocation ?? (isReverse ? documentRange.endLocation : documentRange.location)
+        while true {
+            if let hidden = folds.hiding(isReverse ? offset(start) - 1 : offset(start)), let end = end(of: hidden) { start = end }
+            var next: (any NSTextLocation)?
+            let last = super.enumerateTextElements(from: start, options: options) { element in
+                if let range = element.elementRange, let hidden = folds.hiding(offset(range.location)) {
+                    next = end(of: hidden)
+                    return false
+                }
+                return block(element)
+            }
+            guard let next else { return last }
+            start = next
+        }
+    }
+}
+
 /// Styles each paragraph as TextKit lays it out, so a large document costs no more than what's on
 /// screen. The attributes are only for display, and never part of the text.
 final class EditorStyler: NSObject, NSTextContentStorageDelegate, NSTextLayoutManagerDelegate {
@@ -273,7 +360,11 @@ final class EditorStyler: NSObject, NSTextContentStorageDelegate, NSTextLayoutMa
 
     func textLayoutManager(
         _ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation, in textElement: NSTextElement
-    ) -> NSTextLayoutFragment { ParagraphFragment(textElement: textElement, range: textElement.elementRange) }
+    ) -> NSTextLayoutFragment {
+        let fragment = ParagraphFragment(textElement: textElement, range: textElement.elementRange)
+        fragment.folds = paragraphs.model?.foldStore
+        return fragment
+    }
 
     /// Lays out the paragraphs with `ranges` in them again.
     static func restyle(_ storage: NSTextStorage, _ ranges: [NSRange]) {
@@ -293,7 +384,16 @@ final class EditorStyler: NSObject, NSTextContentStorageDelegate, NSTextLayoutMa
 }
 
 /// A paragraph that draws its ``LineExtras`` too.
-nonisolated private final class ParagraphFragment: NSTextLayoutFragment {
+nonisolated final class ParagraphFragment: NSTextLayoutFragment {
+    var folds: FoldStore?
+
+    /// Looked up each time, because TextKit keeps fragments when what's folded changes.
+    var fold: Fold? {
+        guard let folds = folds?.value, !folds.isEmpty, let content = textLayoutManager?.textContentManager else { return nil }
+        let start = content.offset(from: content.documentRange.location, to: rangeInElement.location)
+        return folds.fold(onLine: NSRange(location: start, length: content.offset(from: rangeInElement.location, to: rangeInElement.endLocation)))
+    }
+
     private var extras: LineExtras? {
         guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0 else { return nil }
         return text.attribute(.lineExtras, at: 0, effectiveRange: nil) as? LineExtras
@@ -303,24 +403,25 @@ nonisolated private final class ParagraphFragment: NSTextLayoutFragment {
 
     override var renderingSurfaceBounds: CGRect {
         let bounds = super.renderingSurfaceBounds
-        guard extras != nil else { return bounds }
+        guard extras != nil || fold != nil else { return bounds }
         return bounds.union(CGRect(x: -layoutFragmentFrame.minX, y: 0, width: width, height: layoutFragmentFrame.height))
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
-        if let extras {
+        let (extras, fold) = (extras, fold)
+        if extras != nil || fold != nil {
             // A text view draws on the main thread.
             nonisolated(unsafe) let (fragment, context) = (self, context)
-            MainActor.assumeIsolated { fragment.draw(extras, at: point, in: context) }
+            MainActor.assumeIsolated { fragment.draw(extras ?? LineExtras(), fold, at: point, in: context) }
         }
         super.draw(at: point, in: context)
     }
 
-    @MainActor private func draw(_ extras: LineExtras, at point: CGPoint, in context: CGContext) {
+    @MainActor private func draw(_ extras: LineExtras, _ fold: Fold?, at point: CGPoint, in context: CGContext) {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
-        let renderer = ExtrasRenderer(extras: extras, font: CodeEditor.font)
+        let renderer = ExtrasRenderer(extras: extras, fold: fold, font: CodeEditor.font)
         // An empty line after the last break belongs to the paragraph, and not to what's in it.
         let lines = textLineFragments.filter { $0.characterRange.length > 0 }
         func x(_ location: Int, _ line: NSTextLineFragment) -> CGFloat? {
@@ -339,13 +440,58 @@ nonisolated private final class ParagraphFragment: NSTextLayoutFragment {
 /// Styles the paragraphs on and near the screen, so a large document costs no more than what's on
 /// screen. TextKit 1 can't style text only for display on UIKit, so the attributes are in the
 /// storage. Saving and undo use only its characters.
-final class EditorStyler {
+final class EditorStyler: NSObject, NSLayoutManagerDelegate {
     let paragraphs = ParagraphStyler()
     let plainAttributes: [NSAttributedString.Key: Any]
     /// Goes up when everything needs styling again.
     private var round = 1
 
     init(font: PlatformFont) { plainAttributes = [.font: font, .foregroundColor: JSONPalette.text] }
+
+    /// Whether a hidden line break stays one. TextKit takes far longer for a line the longer it is, and
+    /// without any breaks everything that's hidden would be on one.
+    private func isKept(_ lineBreak: Int, in hidden: NSRange) -> Bool {
+        guard let lines = paragraphs.model?.lines else { return false }
+        func piece(_ location: Int) -> Int { (location - hidden.location) / 4_096 }
+        let start = lines.starts[lines.line(at: lineBreak) - 1]
+        return piece(max(start, hidden.location)) != piece(lineBreak + 1)
+    }
+
+    /// Lines with only what's hidden have no height.
+    func layoutManager(
+        _ layoutManager: NSLayoutManager, shouldSetLineFragmentRect rect: UnsafeMutablePointer<CGRect>, lineFragmentUsedRect used: UnsafeMutablePointer<CGRect>,
+        baselineOffset: UnsafeMutablePointer<CGFloat>, in container: NSTextContainer, forGlyphRange glyphs: NSRange
+    ) -> Bool {
+        guard let folds = paragraphs.model?.folds, !folds.isEmpty else { return false }
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        guard let hidden = folds.hiding(characters.location), NSMaxRange(characters) <= NSMaxRange(hidden) else { return false }
+        rect.pointee.size.height = 0
+        used.pointee.size.height = 0
+        baselineOffset.pointee = 0
+        return true
+    }
+
+    /// Gives the characters of folded lines no glyphs, so they take no room.
+    func layoutManager(
+        _ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>, properties: UnsafePointer<NSLayoutManager.GlyphProperty>,
+        characterIndexes: UnsafePointer<Int>, font: UIFont, forGlyphRange range: NSRange
+    ) -> Int {
+        guard let folds = paragraphs.model?.folds, !folds.isEmpty, let text = layoutManager.textStorage?.mutableString else { return 0 }
+        var changed = Array(UnsafeBufferPointer(start: properties, count: range.length))
+        var isChanged = false
+        var hidden: NSRange?
+        for index in 0..<range.length {
+            let character = characterIndexes[index]
+            if let known = hidden, NSLocationInRange(character, known) {} else { hidden = folds.hiding(character) }
+            guard let hidden else { continue }
+            isChanged = true
+            if text.character(at: character) == 0x0A, isKept(character, in: hidden) { continue }
+            changed[index] = .null
+        }
+        guard isChanged else { return 0 }
+        layoutManager.setGlyphs(glyphs, properties: changed, characterIndexes: characterIndexes, font: font, forGlyphRange: range)
+        return range.length
+    }
 
     func invalidate() { round += 1 }
 
@@ -405,22 +551,28 @@ nonisolated final class EditorLayoutManager: NSLayoutManager {
     @MainActor private func drawExtras(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
         guard let storage = textStorage, storage.length > 0 else { return }
         let text = storage.string as NSString
+        let folds = (delegate as? EditorStyler)?.paragraphs.model?.folds
         enumerateLineFragments(forGlyphRange: glyphs) { rect, used, container, lineGlyphs, _ in
-            let characters = self.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
-            guard characters.length > 0, let extras = storage.attribute(.lineExtras, at: characters.location, effectiveRange: nil) as? LineExtras else {
-                return
+            var characters = self.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
+            // What's folded is part of the line before or after it.
+            if let hidden = folds?.hiding(characters.location) {
+                characters = NSRange(location: NSMaxRange(hidden), length: max(NSMaxRange(characters) - NSMaxRange(hidden), 0))
             }
+            guard characters.length > 0 else { return }
             let paragraph = text.paragraphRange(for: NSRange(location: characters.location, length: 0))
+            let extras = storage.attribute(.lineExtras, at: characters.location, effectiveRange: nil) as? LineExtras
+            let fold = folds?.fold(onLine: paragraph)
+            guard extras != nil || fold != nil else { return }
             func x(_ location: Int, in range: NSRange) -> CGFloat? {
                 let index = paragraph.location + location
                 guard NSLocationInRange(index, range) else { return nil }
                 let glyph = self.glyphIndexForCharacter(at: index)
                 return origin.x + self.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minX + self.location(forGlyphAt: glyph).x
             }
-            let renderer = ExtrasRenderer(extras: extras, font: CodeEditor.font)
+            let renderer = ExtrasRenderer(extras: extras ?? LineExtras(), fold: fold, font: CodeEditor.font)
             renderer.draw(
                 line: rect.offsetBy(dx: origin.x, dy: origin.y), textEnd: origin.x + used.maxX, maxX: origin.x + container.size.width - 5,
-                isLast: NSMaxRange(characters) == NSMaxRange(paragraph), x: { x($0, in: characters) }, firstLineX: { x($0, in: paragraph) })
+                isLast: NSMaxRange(characters) >= NSMaxRange(paragraph), x: { x($0, in: characters) }, firstLineX: { x($0, in: paragraph) })
         }
     }
 }

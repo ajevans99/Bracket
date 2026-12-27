@@ -326,6 +326,7 @@ private struct DocumentContent: View {
             CodeEditor(model: session.editor, showsLineNumbers: !isCompact)
             #endif
         }
+        .overlay(alignment: .top) { PinnedLines(model: session.editor, showsLineNumbers: !isCompact) }
         .modifier(SuggestionOverlay(model: session.editor))
     }
 }

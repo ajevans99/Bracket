@@ -110,12 +110,20 @@ struct CodeEditor: NSViewRepresentable {
 final class EditorContainer: NSView {
     let textView: EditorNSTextView
     let gutter: GutterView
+    /// Nothing else keeps it.
+    private let content: FoldingContentStorage
     private let scrollView = NSScrollView()
     private let model: EditorModel
 
     init(model: EditorModel, coordinator: CodeEditor.Coordinator) {
         self.model = model
-        textView = EditorNSTextView(frame: .zero)
+        content = FoldingContentStorage(folds: model.foldStore)
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        let layoutManager = NSTextLayoutManager()
+        layoutManager.textContainer = container
+        content.addTextLayoutManager(layoutManager)
+        content.primaryTextLayoutManager = layoutManager
+        textView = EditorNSTextView(frame: .zero, textContainer: container)
         gutter = GutterView(model: model, textView: textView)
         super.init(frame: .zero)
         textView.container = self
@@ -185,6 +193,8 @@ final class EditorContainer: NSView {
             // The container is narrower by twice this. ``EditorNSTextView/textContainerOrigin`` puts
             // all of it on the leading side.
             textView.textContainerInset = NSSize(width: width / 2, height: 8)
+            // Not while SwiftUI is laying out.
+            Task { model.gutterWidth = width }
         }
         scrolled()
     }
@@ -199,7 +209,16 @@ final class EditorContainer: NSView {
         }
         gutter.frame = frame
         gutter.needsDisplay = true
+        guard window != nil, !isUpdatingPinned else { return }
+        // Once for each time through the run loop, and not while SwiftUI is laying out.
+        isUpdatingPinned = true
+        Task {
+            isUpdatingPinned = false
+            model.updatePinned()
+        }
     }
+
+    private var isUpdatingPinned = false
 
     override func layout() {
         super.layout()
@@ -230,14 +249,29 @@ final class GutterView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let textView, let layoutManager = textView.textLayoutManager else { return }
         let offset = convert(textView.textContainerOrigin, from: textView).y
-        EditorGutter(model: model, textFont: CodeEditor.font, bounds: bounds, offset: offset).draw(layoutManager)
+        EditorGutter(model: model, textFont: CodeEditor.font, bounds: bounds, offset: offset, showsControls: isPointerInside).draw(layoutManager)
     }
 
-    /// A click selects the line, like other editors.
+    private var isPointerInside = false { didSet { if isPointerInside != oldValue { needsDisplay = true } } }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard trackingAreas.isEmpty else { return }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { isPointerInside = true }
+    override func mouseExited(with event: NSEvent) { isPointerInside = false }
+
+    /// A click selects the line, like other editors. At the folding control, it folds.
     override func mouseDown(with event: NSEvent) {
         guard let textView else { return }
         let point = textView.convert(event.locationInWindow, from: nil)
         let location = textView.characterIndexForInsertion(at: NSPoint(x: 0, y: point.y))
+        if convert(event.locationInWindow, from: nil).x > bounds.maxX - EditorGutter.controlWidth, model.foldState(at: location).canFold {
+            model.toggleFold(at: location)
+            return
+        }
         let text = textView.string as NSString
         textView.window?.makeFirstResponder(textView)
         textView.setSelectedRange(text.lineRange(for: NSRange(location: min(location, text.length), length: 0)))
@@ -296,6 +330,61 @@ final class EditorNSTextView: NSTextView, EditorTextView {
             layoutManager.ensureLayout(for: NSTextRange(location: start))
         }
         scrollRangeToVisible(NSRange(location: range.location, length: min(range.length, 200)))
+    }
+
+    // MARK: Folding and pinned lines
+
+    var content: NSString { textStorage?.mutableString ?? "" }
+
+    func foldsChanged(_ ranges: [NSRange]) {
+        if let layoutManager = textLayoutManager, let content = layoutManager.textContentManager {
+            // Marking hundreds of thousands of paragraphs as edited takes seconds. Their layout is all that changed.
+            for range in ranges {
+                guard let start = content.location(content.documentRange.location, offsetBy: range.location),
+                    let end = content.location(start, offsetBy: range.length), let range = NSTextRange(location: start, end: end)
+                else { continue }
+                layoutManager.invalidateLayout(for: range)
+            }
+            layoutManager.textViewportLayoutController.layoutViewport()
+        }
+        container?.gutter.needsDisplay = true
+        container?.needsLayout = true
+        needsDisplay = true
+    }
+
+    /// Where the text starts to show, under the toolbar.
+    private var visibleTop: CGFloat {
+        guard let scrollView = enclosingScrollView else { return visibleRect.minY }
+        return scrollView.contentView.bounds.minY + scrollView.contentInsets.top
+    }
+
+    func location(below distance: CGFloat) -> Int? {
+        guard let layoutManager = textLayoutManager, let content = layoutManager.textContentManager else { return nil }
+        let y = visibleTop + distance - textContainerOrigin.y
+        guard y >= 0, let fragment = layoutManager.textLayoutFragment(for: CGPoint(x: 0, y: y)) else { return nil }
+        return content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+    }
+
+    /// Keeps what's scrolled to clear of the pinned lines.
+    override func scrollRangeToVisible(_ range: NSRange) {
+        super.scrollRangeToVisible(range)
+        guard let model, let scrollView = enclosingScrollView, let rect = rects(NSRange(location: range.location, length: 1)).first else { return }
+        let covered = model.pinnedHeight(over: range.location)
+        let missing = visibleTop + covered - rect.minY
+        guard covered > 0, missing > 0 else { return }
+        let clip = scrollView.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: max(clip.bounds.minY - missing, -scrollView.contentInsets.top)))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    /// Whether a point is on the badge of something folded, and where that starts.
+    private func fold(at point: NSPoint) -> Int? {
+        guard let model, !model.folds.isEmpty else { return nil }
+        let location = characterIndexForInsertion(at: point)
+        let line = content.lineRange(for: NSRange(location: min(location, content.length), length: 0))
+        guard let fold = model.folds.fold(onLine: line), let end = rects(NSRange(location: fold.hidden.location - 2, length: 1)).last else { return nil }
+        return FoldBadge(text: FoldBadge.text(for: fold), font: CodeEditor.font).rect(after: end.maxX, line: end).insetBy(dx: -3, dy: -2).contains(point)
+            ? fold.opening : nil
     }
 
     func restyle(_ ranges: [NSRange]) {
@@ -470,6 +559,10 @@ final class EditorNSTextView: NSTextView, EditorTextView {
     override func mouseDown(with event: NSEvent) {
         popover.close()
         model?.dismissSuggestions()
+        if let fold = fold(at: convert(event.locationInWindow, from: nil)) {
+            model?.toggleFold(at: fold)
+            return
+        }
         if event.modifierFlags.contains(.command), let url = link(at: event) {
             Platform.open(url)
         } else {

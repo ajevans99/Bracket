@@ -578,6 +578,29 @@ final class DocumentSession {
         if let selection, rows?.row(of: selection) == nil { self.selection = node }
     }
 
+    /// Whether what's showing has parts to open and close.
+    var canExpand: Bool { editorShowing != nil || subject == .document && mode == .tree && rows != nil }
+
+    func setAllExpanded(_ isExpanded: Bool) {
+        if let editorShowing {
+            isExpanded ? editorShowing.unfoldAll() : editorShowing.foldAll()
+        } else {
+            isExpanded ? expandAll() : collapseAll()
+        }
+    }
+
+    /// Opens or closes what's selected, or what it's in.
+    func setExpanded(_ isExpanded: Bool) {
+        if let editorShowing {
+            editorShowing.setFolded(!isExpanded)
+            return
+        }
+        guard let tree, var node = selection else { return }
+        if !isExpanded, rows?.isExpanded(node) != true, let parent = tree.parent(node) { node = parent }
+        guard let row = rows?.row(of: node), tree.childCount(node) > 0, rows?.isExpanded(node) != isExpanded else { return Platform.beep() }
+        toggle(row: row)
+    }
+
     // MARK: Search
 
     func startSearch() {

@@ -34,6 +34,10 @@ against a JSON Schema as you type. It's built with SwiftUI's 2027 document API a
   were added, removed, or changed, and ignores layout and the order of keys.
 - **Typing.** Brackets and quotes close themselves, wrap what's selected, and a value on a new line gets the
   comma it needs before it. You can turn this off in Settings.
+- **Fold an object or array** with the arrow beside its line, or with View > Collapse (⌥⌘[). Bracket shows how
+  many keys or items are hidden. Click that, or choose View > Expand (⌥⌘]), to open it.
+- **See where you are.** As you scroll, the keys you're inside stay at the top, and arrays show which item you've
+  reached, such as "40 of 120". Click one to go to it. You can turn this off in Settings > Colors.
 - **Mistakes in the JSON** are marked where they are, with what's expected there and often a fix. Bracket also warns
   about a key that's repeated in the same object, because most software keeps only the last one.
 
@@ -149,6 +153,7 @@ Some things have limits:
 | Sort Keys | ⌃⇧S |
 | Copy Path | ⇧⌘C |
 | Copy JSON Pointer | ⌥⌘C |
+| Expand or Collapse | ⌥⌘] or ⌥⌘[ |
 | Expand All or Collapse All | ⌥⌘→ or ⌥⌘← |
 | Show or hide the inspector | ⌃⌘I |
 

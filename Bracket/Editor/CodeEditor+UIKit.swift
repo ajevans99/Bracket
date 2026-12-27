@@ -106,6 +106,12 @@ struct CodeEditor: UIViewRepresentable {
 
         @objc private func tapped(_ tap: UITapGestureRecognizer) {
             guard let textView else { return }
+            if let line = textView.foldControl(at: tap.location(in: textView)) {
+                textView.popover.close()
+                model.toggleFold(at: line)
+                textView.foldTouchEnded()
+                return
+            }
             let target = textView.marks(at: tap.location(in: textView), slop: CGSize(width: 10, height: 6))
             // The onscreen keyboard may be about to move the text.
             let isMoving = textView.isEditable && !textView.isFirstResponder && GCKeyboard.coalesced == nil
@@ -210,6 +216,7 @@ final class EditorUITextView: UITextView, EditorTextView {
         let layoutManager = EditorLayoutManager()
         // Lays out what's on screen without everything above it.
         layoutManager.allowsNonContiguousLayout = true
+        layoutManager.delegate = styler
         storage.addLayoutManager(layoutManager)
         let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
@@ -385,7 +392,8 @@ final class EditorUITextView: UITextView, EditorTextView {
         let nearby = CGRect(x: 0, y: contentOffset.y - textContainerInset.top, width: bounds.width, height: bounds.height)
             .insetBy(dx: 0, dy: -bounds.height / 2)
         let glyphs = layoutManager.glyphRange(forBoundingRect: nearby, in: textContainer)
-        styler.style(textStorage, in: layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
+        let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        for range in model?.folds.visible(in: characters) ?? [characters] { styler.style(textStorage, in: range) }
     }
 
     func startFind() { findInteraction?.presentFindNavigator(showingReplace: false) }
@@ -394,9 +402,12 @@ final class EditorUITextView: UITextView, EditorTextView {
     func linesChanged() {
         guard let model else { return }
         let numberFont = EditorGutter.font(for: CodeEditor.font)
-        let width = showsLineNumbers ? EditorGutter.width(lines: model.lines.count, font: numberFont) : 10
-        if textContainerInset.left != width { textContainerInset = UIEdgeInsets(top: 8, left: width, bottom: 12, right: 10) }
-        gutter.isHidden = !showsLineNumbers
+        let width = showsLineNumbers ? EditorGutter.width(lines: model.lines.count, font: numberFont) : EditorGutter.controlWidth
+        if textContainerInset.left != width {
+            textContainerInset = UIEdgeInsets(top: 8, left: width, bottom: 12, right: 10)
+            // Not while SwiftUI is laying out.
+            Task { model.gutterWidth = width }
+        }
         gutter.setNeedsDisplay()
     }
 
@@ -412,11 +423,90 @@ final class EditorUITextView: UITextView, EditorTextView {
         super.layoutSubviews()
         if window != nil, bounds.height > 0 { model?.viewDidLayOut() }
         if gutter.superview == nil { addSubview(gutter) }
-        guard showsLineNumbers else { return }
         // Pinned to the leading edge of what's on screen.
         let frame = CGRect(x: 0, y: contentOffset.y, width: textContainerInset.left, height: bounds.height)
         if gutter.frame != frame { gutter.frame = frame }
         gutter.setNeedsDisplay()
+        guard window != nil, !isUpdatingPinned else { return }
+        // Once for each time through the run loop, and not while SwiftUI is laying out.
+        isUpdatingPinned = true
+        Task {
+            isUpdatingPinned = false
+            model?.updatePinned()
+        }
+    }
+
+    private var isUpdatingPinned = false
+
+    // MARK: Folding and pinned lines
+
+    var content: NSString { textStorage.mutableString }
+
+    func foldsChanged(_ ranges: [NSRange]) {
+        for range in ranges {
+            let range = NSIntersectionRange(range, NSRange(location: 0, length: textStorage.length))
+            layoutManager.invalidateGlyphs(forCharacterRange: range, changeInLength: 0, actualCharacterRange: nil)
+            layoutManager.invalidateLayout(forCharacterRange: range, actualCharacterRange: nil)
+        }
+        // TextKit fills in what's between the parts it has laid out a little at a time, and measures everything
+        // again after each. With thousands of folds that takes seconds, and all at once it doesn't, as long as
+        // most of the text is hidden.
+        if let folds = model?.folds, ranges.contains(where: { $0.length > 100_000 }),
+            textStorage.length - folds.hidden.reduce(0, { $0 + $1.length }) < 300_000
+        {
+            layoutManager.ensureLayout(for: textContainer)
+        }
+        // What appears hasn't been styled if it was never on screen.
+        setNeedsLayout()
+        setNeedsDisplay()
+        gutter.setNeedsDisplay()
+    }
+
+    func location(below distance: CGFloat) -> Int? {
+        let y = contentOffset.y + adjustedContentInset.top + distance - textContainerInset.top
+        guard y >= 0, textStorage.length > 0 else { return nil }
+        let location = layoutManager.characterIndex(for: CGPoint(x: 0, y: y), in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+        return model?.folds.hiding(location).map(NSMaxRange) ?? location
+    }
+
+    /// Keeps what's scrolled to clear of the pinned lines.
+    override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+        let covered = model?.pinnedHeight(over: selectedRange.location) ?? 0
+        super.scrollRectToVisible(CGRect(x: rect.minX, y: rect.minY - covered, width: rect.width, height: rect.height + covered), animated: animated)
+    }
+
+    /// The start of a line whose folding control, or the badge after it, is at a point.
+    func foldControl(at point: CGPoint) -> Int? {
+        guard let model, textStorage.length > 0 else { return nil }
+        let inContainer = CGPoint(x: max(point.x - textContainerInset.left, 0), y: point.y - textContainerInset.top)
+        var location = layoutManager.characterIndex(for: inContainer, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+        if let hidden = model.folds.hiding(location) { location = point.x < textContainerInset.left ? NSMaxRange(hidden) : hidden.location - 1 }
+        let control = textContainerInset.left - EditorGutter.controlWidth
+        if point.x < textContainerInset.left {
+            return (!showsLineNumbers || point.x > control - 6) && model.foldState(at: location).canFold ? location : nil
+        }
+        let line = content.lineRange(for: NSRange(location: location, length: 0))
+        guard let fold = model.folds.fold(onLine: line), let end = rects(NSRange(location: fold.hidden.location - 2, length: 1)).last else { return nil }
+        return FoldBadge(text: FoldBadge.text(for: fold), font: CodeEditor.font).rect(after: end.maxX, line: end).insetBy(dx: -8, dy: -6).contains(point)
+            ? location : nil
+    }
+
+    /// Whether a touch is on a folding control. The text view's own taps would bring up the keyboard for it.
+    private var isFoldTouch = false
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let view = super.hitTest(point, with: event)
+        isFoldTouch = view != nil && !isFirstResponder && foldControl(at: point) != nil
+        return view
+    }
+
+    override var canBecomeFirstResponder: Bool { !isFoldTouch && super.canBecomeFirstResponder }
+
+    func foldTouchEnded() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            isFoldTouch = false
+        }
     }
 
     #if os(visionOS)
@@ -552,7 +642,8 @@ final class GutterView: UIView {
     override func draw(_ rect: CGRect) {
         guard let textView, let model = textView.model else { return }
         let offset = textView.textContainerInset.top - textView.contentOffset.y
-        EditorGutter(model: model, textFont: CodeEditor.font, bounds: bounds, offset: offset).draw(textView.layoutManager)
+        EditorGutter(model: model, textFont: CodeEditor.font, bounds: bounds, offset: offset, showsNumbers: textView.showsLineNumbers)
+            .draw(textView.layoutManager)
     }
 }
 #endif

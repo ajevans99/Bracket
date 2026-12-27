@@ -49,7 +49,9 @@ public final class EditHistory {
     /// - Returns: Whether the undo manager has a new change, rather than more of the last one.
     @discardableResult
     public func record(_ newText: NSString, range: NSRange, delta: Int, isComposing: Bool) -> Bool {
+        let range = changed(in: newText, range: range, delta: delta)
         let replaced = NSRange(location: range.location, length: range.length - delta)
+        guard range.length > 0 || replaced.length > 0 else { return false }
         let oldText = text.substring(with: replaced)
         let inserted = newText.substring(with: range)
         text.replaceCharacters(in: replaced, with: inserted)
@@ -67,6 +69,21 @@ public final class EditHistory {
         }
         if !isReverting { undoManager?.setActionName(String(localized: "Typing")) }
         return true
+    }
+
+    /// What's different in a range. TextKit reports the whole line that a change is in.
+    private func changed(in newText: NSString, range: NSRange, delta: Int) -> NSRange {
+        let shorter = min(range.length, range.length - delta)
+        var start = 0
+        while start < shorter, newText.character(at: range.location + start) == text.character(at: range.location + start) { start += 1 }
+        var end = 0
+        while end < shorter - start,
+            newText.character(at: NSMaxRange(range) - 1 - end) == text.character(at: NSMaxRange(range) - delta - 1 - end)
+        { end += 1 }
+        // Not between the halves of a character.
+        if start > 0, UTF16.isLeadSurrogate(newText.character(at: range.location + start - 1)) { start -= 1 }
+        if end > 0, UTF16.isTrailSurrogate(newText.character(at: NSMaxRange(range) - end)) { end -= 1 }
+        return NSRange(location: range.location + start, length: range.length - start - end)
     }
 
     /// Adds a change to a step if it continues it.

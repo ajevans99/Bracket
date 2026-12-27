@@ -57,6 +57,7 @@ struct AppearanceSettings: View {
                 toggle("Color swatches", .swatches)
                 toggle("Dates in words", .dates)
                 toggle("Indent guides", .guides)
+                toggle("Keys pinned while you scroll", .pinned)
                 toggle("Brackets colored by depth", .depth)
                 toggle("Defaults, and deprecated or unlisted keys", .notes)
             }

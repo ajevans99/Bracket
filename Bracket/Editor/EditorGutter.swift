@@ -1,9 +1,16 @@
 import BracketCore
 import SwiftUI
 
-/// Draws line numbers beside the lines on screen, and a mark on those with something to fix.
+/// Draws line numbers beside the lines on screen, a mark on those with something to fix, and a control on
+/// those that can be folded.
 struct EditorGutter {
-    static let margin: CGFloat = 8
+    static let margin: CGFloat = 3
+    /// How much room the folding controls have, at the trailing edge.
+    #if os(macOS)
+    static let controlWidth: CGFloat = 14
+    #else
+    static let controlWidth: CGFloat = 17
+    #endif
 
     let model: EditorModel
     let textFont: PlatformFont
@@ -11,6 +18,9 @@ struct EditorGutter {
     let bounds: CGRect
     /// What to add to a line's position to get where it's drawn.
     let offset: CGFloat
+    var showsNumbers = true
+    /// Whether to show the controls for what isn't folded.
+    var showsControls = true
     private let font: PlatformFont
     private var marks: [Int: Issue.Severity] = [:]
 
@@ -22,10 +32,20 @@ struct EditorGutter {
     static func width(lines: Int, font: PlatformFont) -> CGFloat {
         let digits = max(String(lines).count, 2)
         let digit = ("0" as NSString).size(withAttributes: [.font: font]).width
-        return (digit * CGFloat(digits) + margin * 2 + font.pointSize).rounded(.up)
+        return (digit * CGFloat(digits) + 8 + margin + controlWidth + font.pointSize).rounded(.up)
     }
 
-    init(model: EditorModel, textFont: PlatformFont, bounds: CGRect, offset: CGFloat) {
+    static func lineHeight(_ font: PlatformFont) -> CGFloat {
+        #if os(macOS)
+        (font.ascender - font.descender + font.leading).rounded(.up)
+        #else
+        font.lineHeight
+        #endif
+    }
+
+    init(model: EditorModel, textFont: PlatformFont, bounds: CGRect, offset: CGFloat, showsNumbers: Bool = true, showsControls: Bool = true) {
+        self.showsNumbers = showsNumbers
+        self.showsControls = showsControls
         self.model = model
         self.textFont = textFont
         self.bounds = bounds
@@ -38,6 +58,8 @@ struct EditorGutter {
     }
 
     private func draw(line: Int, y: CGFloat, height: CGFloat) {
+        drawControl(line: line, y: y, height: height)
+        guard showsNumbers else { return }
         let isCurrent = line == model.line && model.isFocused
         let text = String(line) as NSString
         let attributes: [NSAttributedString.Key: Any] = [
@@ -45,10 +67,10 @@ struct EditorGutter {
         ]
         let size = text.size(withAttributes: attributes)
         text.draw(
-            at: CGPoint(x: bounds.maxX - Self.margin - size.width, y: y + offset + (height - size.height) / 2), withAttributes: attributes)
+            at: CGPoint(x: bounds.maxX - Self.controlWidth - Self.margin - size.width, y: y + offset + (height - size.height) / 2), withAttributes: attributes)
         guard let severity = marks[line] else { return }
         let side = (font.pointSize * 0.6).rounded()
-        let dot = CGRect(x: bounds.minX + Self.margin - 2, y: y + offset + (height - side) / 2, width: side, height: side)
+        let dot = CGRect(x: bounds.minX + 6, y: y + offset + (height - side) / 2, width: side, height: side)
         JSONPalette.color(for: severity).setFill()
         #if os(macOS)
         NSBezierPath(ovalIn: dot).fill()
@@ -57,10 +79,33 @@ struct EditorGutter {
         #endif
     }
 
+    private func drawControl(line: Int, y: CGFloat, height: CGFloat) {
+        guard line <= model.lines.count else { return }
+        let state = model.foldState(at: model.lines.starts[line - 1])
+        guard state.canFold, state.isFolded || showsControls else { return }
+        let name = state.isFolded ? "chevron.right" : "chevron.down"
+        let color = state.isFolded ? JSONPalette.secondary : JSONPalette.tertiary
+        let size = (font.pointSize * 0.72).rounded()
+        #if os(macOS)
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold).applying(.init(paletteColors: [color]))
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return }
+        #else
+        let configuration = UIImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+        guard let image = UIImage(systemName: name, withConfiguration: configuration)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return }
+        #endif
+        let center = CGPoint(x: bounds.maxX - Self.controlWidth / 2, y: y + offset + height / 2)
+        let rect = CGRect(x: center.x - image.size.width / 2, y: center.y - image.size.height / 2, width: image.size.width, height: image.size.height)
+        #if os(macOS)
+        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        #else
+        image.draw(in: rect)
+        #endif
+    }
+
     #if os(macOS)
     func draw(_ layoutManager: NSTextLayoutManager) {
         guard let content = layoutManager.textContentManager else { return }
-        let lineHeight = (textFont.ascender - textFont.descender + textFont.leading).rounded(.up)
+        let lineHeight = Self.lineHeight(textFont)
         guard model.length > 0, let start = layoutManager.textViewportLayoutController.viewportRange?.location else {
             draw(line: 1, y: 0, height: lineHeight)
             return
@@ -86,7 +131,10 @@ struct EditorGutter {
         let visible = CGRect(x: 0, y: -offset, width: container.size.width, height: bounds.height)
         let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: container)
         layoutManager.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, glyphs, _ in
-            let location = layoutManager.characterIndexForGlyph(at: glyphs.location)
+            guard rect.height > 0 else { return }
+            var location = layoutManager.characterIndexForGlyph(at: glyphs.location)
+            // What's folded before a line is part of it, without any size.
+            if let hidden = model.folds.hiding(location) { location = NSMaxRange(hidden) }
             let line = model.lines.line(at: location)
             // Only where a line starts, not where it wraps.
             guard model.lines.starts[line - 1] == location else { return }

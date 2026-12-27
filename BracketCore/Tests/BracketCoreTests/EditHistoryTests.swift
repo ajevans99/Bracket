@@ -87,4 +87,23 @@ struct EditHistoryTests {
         editor.undoManager.undo()
         #expect(editor.text == "\"\"")
     }
+
+    /// TextKit reports the line that an edit is in as what's new.
+    @Test(
+        arguments: [
+            ("a: 1\nb: 2\n", "a: 1\nb: 23\n", 5, NSRange(location: 9, length: 1)), ("[11]", "[111]", 0, NSRange(location: 3, length: 1)),
+            ("[111]", "[11]", 0, NSRange(location: 3, length: 0)), ("\u{1F600}!", "\u{1F601}!", 0, NSRange(location: 0, length: 2)),
+        ])
+    func recordsOnlyWhatChanged(_ old: String, _ new: String, _ line: Int, _ expected: NSRange) {
+        let (history, undoManager) = (EditHistory(), UndoManager())
+        history.undoManager = undoManager
+        history.reset(old)
+        var reverted: (range: NSRange, text: String)?
+        history.revert = { reverted = ($0, $1) }
+        let delta = new.utf16.count - old.utf16.count
+        history.record(new as NSString, range: NSRange(location: line, length: new.utf16.count - line), delta: delta, isComposing: false)
+        undoManager.undo()
+        #expect(reverted?.range == expected)
+        #expect(reverted.map { (new as NSString).replacingCharacters(in: $0.range, with: $0.text) } == old)
+    }
 }

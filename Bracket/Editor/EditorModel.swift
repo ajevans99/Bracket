@@ -55,6 +55,12 @@ protocol EditorTextView: AnyObject {
     func type(_ edit: TypedEdit)
     /// ``EditorModel/suggestions`` changed.
     func suggestionsChanged()
+    /// The text itself, which isn't copied.
+    var content: NSString { get }
+    /// Lays out lines again whose visibility changed, or which show that they're folded.
+    func foldsChanged(_ ranges: [NSRange])
+    /// The character at a height below the editor's bars, or `nil` if nothing's laid out.
+    func location(below distance: CGFloat) -> Int?
     #if !os(macOS)
     /// Whether an input method is composing text.
     var isComposing: Bool { get }
@@ -82,6 +88,23 @@ final class EditorModel {
     @ObservationIgnored private(set) var pair: [Int] = []
     /// The text as a tree, unless it has changed since it was read.
     @ObservationIgnored private var structure: JSONTree?
+    /// The last tree there was, and how much of the text is still the same as in it. It lasts while something
+    /// is typed.
+    @ObservationIgnored private var lastStructure: (tree: JSONTree, unchanged: Int)?
+    @ObservationIgnored private(set) var folds = Folds() {
+        didSet {
+            #if os(macOS)
+            foldStore.value = folds
+            #endif
+        }
+    }
+    #if os(macOS)
+    @ObservationIgnored let foldStore = FoldStore()
+    #endif
+    /// The lines that stay at the top.
+    private(set) var pinned: [PinnedRow] = []
+    /// How much room the line numbers and folding controls have.
+    var gutterWidth: CGFloat = 0
     /// How many characters each level is indented by.
     @ObservationIgnored private(set) var indentWidth = 2
     @ObservationIgnored private(set) var length: Int
@@ -135,7 +158,8 @@ final class EditorModel {
         length = text.utf16.count
         lines.reset(text as NSString)
         indentWidth = Self.indentWidth(of: text as NSString)
-        (marks, notes, pair, structure) = ([], [], [], nil)
+        (marks, notes, pair, structure, lastStructure) = ([], [], [], nil, nil)
+        (folds, pinned) = (Folds(), [])
         selectedRange = NSRange(location: 0, length: 0)
         #if !os(macOS)
         history.reset(text)
@@ -162,6 +186,7 @@ final class EditorModel {
     func show(_ range: NSRange, selects: Bool = true) {
         let location = min(range.location, length)
         let range = NSRange(location: location, length: min(range.length, length - location))
+        reveal(range)
         selectedRange = selects ? range : NSRange(location: location, length: 0)
         if let view { view.show(range, selects: selects, takesFocus: true) } else { pendingShow = (range, selects) }
     }
@@ -193,7 +218,151 @@ final class EditorModel {
     /// Call when the text has been read, to show which brackets go together.
     func setStructure(_ tree: JSONTree?) {
         structure = tree
+        if let tree { lastStructure = (tree, length) }
         updatePair()
+        updatePinned()
+    }
+
+    // MARK: Folding
+
+    private func line(at location: Int) -> NSRange {
+        let line = lines.line(at: location)
+        let start = lines.starts[line - 1]
+        return NSRange(location: start, length: (line < lines.count ? lines.starts[line] : length) - start)
+    }
+
+    /// The bracket that the line at `location` leaves open, if there is one.
+    private func opening(onLineAt location: Int) -> Int? {
+        guard let view else { return nil }
+        let line = line(at: location)
+        return Folding.opening(inLine: view.content.substring(with: line) as NSString).map { line.location + $0 }
+    }
+
+    /// Whether the line at `location` starts something that can be folded, and whether it is.
+    func foldState(at location: Int) -> (canFold: Bool, isFolded: Bool) {
+        if folds.fold(onLine: line(at: location)) != nil { return (true, true) }
+        return (opening(onLineAt: location) != nil, false)
+    }
+
+    /// Folds what the line at `location` starts, or opens it again.
+    func toggleFold(at location: Int) {
+        guard let view else { return }
+        if let fold = folds.fold(onLine: line(at: location)) {
+            change(fold) { $0.remove(fold) }
+        } else if let opening = opening(onLineAt: location), let fold = Folding.fold(in: view.content, at: opening) {
+            change(fold) { $0.insert(fold) }
+        } else {
+            Platform.beep()
+        }
+    }
+
+    private func change(_ fold: Fold, _ change: (inout Folds) -> Void) {
+        change(&folds)
+        if NSLocationInRange(selectedRange.location, fold.hidden), folds.hiding(selectedRange.location) != nil { moveCaret(to: fold.opening + 1) }
+        view?.foldsChanged([NSUnionRange(line(at: fold.opening), fold.hidden)])
+        updatePinned()
+    }
+
+    /// Folds the innermost object or array around the insertion point that isn't, or opens the one it's at.
+    func setFolded(_ isFolded: Bool) {
+        guard let view else { return }
+        guard isFolded else {
+            if folds.fold(onLine: line(at: selectedRange.location)) != nil { toggleFold(at: selectedRange.location) } else { Platform.beep() }
+            return
+        }
+        if foldState(at: selectedRange.location) == (true, false) {
+            toggleFold(at: selectedRange.location)
+            return
+        }
+        // The nearest line above that's indented less is the one that opens what this line is in.
+        let content = view.content
+        func indent(_ line: NSRange) -> Int? {
+            var index = line.location
+            while index < NSMaxRange(line), [0x20, 0x09].contains(content.character(at: index)) { index += 1 }
+            return index < NSMaxRange(line) && content.character(at: index) != 0x0A ? index - line.location : nil
+        }
+        var number = lines.line(at: selectedRange.location)
+        let own = indent(line(at: selectedRange.location)) ?? Int.max
+        while number > 1 {
+            number -= 1
+            let start = lines.starts[number - 1]
+            if let level = indent(line(at: start)), level < own, foldState(at: start) == (true, false) {
+                toggleFold(at: start)
+                return
+            }
+        }
+        Platform.beep()
+    }
+
+    func foldAll() {
+        guard let view else { return }
+        let all = Folding.all(in: view.content)
+        guard !all.isEmpty else { return Platform.beep() }
+        folds = Folds(all)
+        if let hidden = folds.hiding(selectedRange.location) { moveCaret(to: hidden.location - 1) }
+        view.foldsChanged([NSRange(location: 0, length: length)])
+        updatePinned()
+    }
+
+    func unfoldAll() {
+        guard !folds.isEmpty else { return }
+        folds = Folds()
+        view?.foldsChanged([NSRange(location: 0, length: length)])
+        updatePinned()
+    }
+
+    /// Opens what hides a place that's about to be shown.
+    private func reveal(_ range: NSRange) {
+        guard !folds.isEmpty else { return }
+        let hidden = folds.hiding(range.location) ?? folds.hiding(max(NSMaxRange(range) - 1, 0))
+        guard folds.reveal(range) else { return }
+        if let hidden { view?.foldsChanged([NSUnionRange(line(at: max(hidden.location - 1, 0)), hidden)]) }
+        updatePinned()
+    }
+
+    private func moveCaret(to location: Int) {
+        let place = NSRange(location: location, length: 0)
+        view?.type(TypedEdit(range: place, text: "", selection: place))
+    }
+
+    // MARK: Pinned lines
+
+    /// Finds the keys that lead to what's at the top. Call when the text scrolls or is laid out.
+    func updatePinned() {
+        var rows: [PinnedRow] = []
+        if Appearance.shared.shows(.pinned), let view, let (tree, unchanged) = lastStructure, length > 0 {
+            let height = EditorGutter.lineHeight(CodeEditor.font)
+            // Each covers a line, and what's under that one can be inside of more.
+            while rows.count < PinnedLines.limit, let location = view.location(below: CGFloat(rows.count) * height + 1) {
+                let over = pinnedLines(over: location, in: tree, unchanged)
+                guard over.count > rows.count else { break }
+                rows = over.count > PinnedLines.limit ? over.suffix(PinnedLines.limit) : Array(over.prefix(rows.count + 1))
+            }
+        }
+        if rows != pinned { pinned = rows }
+    }
+
+    /// How much of the top is covered when the line at `location` is there.
+    func pinnedHeight(over location: Int) -> CGFloat {
+        guard Appearance.shared.shows(.pinned), let (tree, unchanged) = lastStructure else { return 0 }
+        return CGFloat(min(pinnedLines(over: location, in: tree, unchanged).count, PinnedLines.limit)) * EditorGutter.lineHeight(CodeEditor.font) + 2
+    }
+
+    private func pinnedLines(over location: Int, in tree: JSONTree, _ unchanged: Int) -> [PinnedRow] {
+        guard let view else { return [] }
+        // Past an edit, the tree is about other text. What the edit is inside of is the nearest there is.
+        let start = min(line(at: min(location, length)).location, unchanged)
+        return tree.pinnedLines(over: tree.source.byteOffset(ofUTF16: start)).map { pinned in
+            let range = line(at: tree.source.utf16Offset(ofByte: pinned.offset))
+            let text = view.content.substring(with: NSRange(location: range.location, length: min(range.length, 300)))
+            return PinnedRow(
+                id: range.location, line: lines.line(at: range.location), text: text.trimmingCharacters(in: .newlines),
+                position: pinned.positions.isEmpty
+                    ? nil : pinned.positions.map { String(localized: "\($0.index.formatted()) of \($0.count.formatted())") }.joined(separator: ", "))
+        }.reduce(into: []) { rows, row in
+            // Two keys can be on one line. Where in the inner one is what's interesting.
+            if rows.last?.id == row.id { rows[rows.count - 1].position = row.position ?? rows[rows.count - 1].position } else { rows.append(row) }
+        }
     }
 
     private func updatePair() {
@@ -364,6 +533,11 @@ final class EditorModel {
             return mark
         }
         structure = nil
+        if let (tree, unchanged) = lastStructure { lastStructure = (tree, min(unchanged, range.location)) }
+        if folds.update(edited: range, delta: delta) {
+            // Not while TextKit is processing the edit.
+            Task { view?.foldsChanged([NSRange(location: 0, length: self.length)]) }
+        }
         if range.location < 4_096 { indentWidth = Self.indentWidth(of: text) }
         if delta != 0 || range.length > 0 {
             pair = pair.compactMap { $0 < range.location ? $0 : $0 >= oldEnd ? $0 + delta : nil }
@@ -377,7 +551,18 @@ final class EditorModel {
     }
 
     func selectionChanged(to range: NSRange, in text: NSString) {
+        let old = selectedRange
         selectedRange = range
+        if let hidden = folds.hiding(range.location), range.length == 0 || NSMaxRange(range) <= NSMaxRange(hidden) {
+            // An arrow key passes what's folded, and anything else that leads there opens it.
+            let isLeavingStart = old == NSRange(location: hidden.location - 1, length: 0) && range == NSRange(location: hidden.location, length: 0)
+            let isLeavingEnd = old == NSRange(location: NSMaxRange(hidden), length: 0) && range == NSRange(location: NSMaxRange(hidden) - 1, length: 0)
+            if isLeavingStart || isLeavingEnd {
+                moveCaret(to: isLeavingStart ? NSMaxRange(hidden) : hidden.location - 1)
+                return
+            }
+            reveal(range)
+        }
         let location = min(range.location, text.length)
         let line = lines.line(at: location)
         let start = lines.starts[line - 1]

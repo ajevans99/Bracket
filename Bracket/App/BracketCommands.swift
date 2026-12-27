@@ -134,12 +134,16 @@ struct BracketCommands: Commands {
             }
             .disabled(session == nil)
             Section {
-                Button("Expand All") { session?.expandAll() }
+                Button("Expand") { session?.setExpanded(true) }
+                    .keyboardShortcut("]", modifiers: [.command, .option])
+                Button("Collapse") { session?.setExpanded(false) }
+                    .keyboardShortcut("[", modifiers: [.command, .option])
+                Button("Expand All") { session?.setAllExpanded(true) }
                     .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
-                Button("Collapse All") { session?.collapseAll() }
+                Button("Collapse All") { session?.setAllExpanded(false) }
                     .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             }
-            .disabled(session?.mode != .tree)
+            .disabled(session?.canExpand != true)
         }
         CommandGroup(after: .sidebar) {
             Button(session?.showsInspector == true ? "Hide Inspector" : "Show Inspector") { session?.showsInspector.toggle() }
@@ -210,9 +214,9 @@ struct DocumentMenu: View {
             Menu("Schema", systemImage: "list.bullet.rectangle") { SchemaCommands(session: session) }
             Menu("Copy", systemImage: "doc.on.doc") { CopyCommands(session: session) }
             Section {
-                if session.mode == .tree {
-                    Button("Expand All", systemImage: "arrow.up.and.line.horizontal.and.arrow.down") { session.expandAll() }
-                    Button("Collapse All", systemImage: "arrow.down.and.line.horizontal.and.arrow.up") { session.collapseAll() }
+                if session.canExpand {
+                    Button("Expand All", systemImage: "arrow.up.and.line.horizontal.and.arrow.down") { session.setAllExpanded(true) }
+                    Button("Collapse All", systemImage: "arrow.down.and.line.horizontal.and.arrow.up") { session.setAllExpanded(false) }
                 }
                 Button("Compare With…", systemImage: "arrow.left.arrow.right") { session.request(.comparison) }
                     .disabled(session.tree == nil)
