@@ -1,5 +1,5 @@
 import BracketCore
-import Foundation
+import SwiftUI
 
 // A schema's other files: opening them, going to places in them, and downloading them.
 
@@ -29,10 +29,10 @@ extension DocumentSession {
         }
     }
 
-    private func showSchema(in file: URL, at node: JSONTree.Node? = nil) {
+    private func showSchema(in file: URL, at node: JSONTree.Node? = nil, arrival: Arrival = .jump) {
         if isSchema, file.stableFilePath == fileURL?.stableFilePath {
             subject = .document
-            if let node { showInSchemaDocument(node) }
+            if let node { showInSchemaDocument(node, arrival) }
             return
         }
         if let attached, attached.url?.stableFilePath == file.stableFilePath {
@@ -41,7 +41,7 @@ extension DocumentSession {
             related = editor(for: file)
         }
         subject = .schema
-        if let node { shownSchema?.reveal(node) }
+        if let node { shownSchema?.reveal(node, arrival: arrival) }
     }
 
     /// Shows a place in a schema, in whichever of its files that is.
@@ -49,20 +49,31 @@ extension DocumentSession {
     /// - Parameter source: The schema that `document` is of. `nil` when it's the document itself.
     func showSchema(at node: JSONTree.Node, in document: SchemaDocument, from source: AttachedSchema?) {
         let place = document.place(of: node)
-        if place.part > 0 {
-            if let file = document.parts[place.part].file { showSchema(in: file, at: place.node) }
-        } else if let source {
-            related = source === attached ? nil : source
-            subject = .schema
-            source.reveal(place.node)
-        } else {
-            subject = .document
-            showInSchemaDocument(place.node)
+        let file = place.part > 0 ? document.parts[place.part].file : nil
+        guard place.part == 0 || file != nil else { return }
+        // Text that's already there scrolls. Anything else comes in from the side.
+        let isShowing = file == nil && (source == nil ? subject == .document : subject == .schema && source === shownSchema)
+        let arrival = isShowing ? Arrival.scroll : .enter
+        withAnimation(isShowing ? nil : Platform.arrival) {
+            if let file {
+                showSchema(in: file, at: place.node, arrival: arrival)
+            } else if let source {
+                related = source === attached ? nil : source
+                subject = .schema
+                source.reveal(place.node, arrival: arrival)
+            } else {
+                subject = .document
+                showInSchemaDocument(place.node, arrival)
+            }
         }
     }
 
-    private func showInSchemaDocument(_ node: JSONTree.Node) {
-        if mode == .outline { outline?.reveal(node) } else { show(node) }
+    private func showInSchemaDocument(_ node: JSONTree.Node, _ arrival: Arrival) {
+        guard mode == .text, !isReadOnlyText, isCurrent, let tree, node < tree.count else {
+            if mode == .outline { outline?.reveal(node) } else { show(node) }
+            return
+        }
+        editor.show(analysis.source.utf16Range(of: tree.nameRange(node)), selects: false, arrival: arrival)
     }
 
     /// Shows a rule in the schema.
@@ -89,6 +100,8 @@ extension DocumentSession {
         guard let (document, source, node) = schemaPlace(location) else { return Platform.beep() }
         let schema = document.schema(containing: node)
         if let target = document.target(of: schema) {
+            // Another file opens the way this one is showing.
+            if subject == .document { schemaMode = mode == .outline ? .outline : .text }
             showSchema(at: target, in: document, from: source)
         } else if let reason = document.whyUnresolved(schema) {
             notify(reason)

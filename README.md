@@ -91,8 +91,8 @@ validate with them.
   downloads the schema, and any others it needs from the same site, and keeps a copy on your device. You can
   remove copies in Settings > Downloads. If a document names a schema on the web in `$schema`, you can
   download that the same way.
-- **Go to Definition** (⌃⌘J) shows what a `$ref` leads to, in whichever file it is. You can also ⌘-click
-  the reference.
+- **Go to Definition** (⌃⌘J) shows what a `$ref` leads to, in whichever file it is. On a Mac you can
+  also hold ⌘, which highlights a reference or link under the pointer, and click it.
 - **What can't be found is named**, and values that depend on it are listed as not checked. Everything else
   still is.
 

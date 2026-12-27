@@ -73,7 +73,7 @@ final class AttachedSchema: Identifiable {
     @ObservationIgnored private var revision = 0
     @ObservationIgnored private var savedRevision = 0
     @ObservationIgnored private var analyzedRevision = -1
-    @ObservationIgnored private var waitingReveal: JSONTree.Node?
+    @ObservationIgnored private var waitingReveal: (node: JSONTree.Node, arrival: Arrival)?
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var analysis: Task<Void, Never>?
     @ObservationIgnored private var pause: Task<Void, Never>?
@@ -324,15 +324,14 @@ final class AttachedSchema: Identifiable {
     var isCurrent: Bool { syntaxError == nil && document != nil && analyzedRevision == revision }
 
     /// Shows a place in the schema, in its outline and its text. Before it's been read, once it has.
-    func reveal(_ node: JSONTree.Node) {
+    func reveal(_ node: JSONTree.Node, arrival: Arrival = .jump) {
         guard let document, let outline, isCurrent else {
-            waitingReveal = node
+            waitingReveal = (node, arrival)
             return
         }
         guard node < document.main.count else { return }
         outline.reveal(node)
-        let start = document.main.memberRange(node).lowerBound
-        editor?.show(document.main.source.utf16Range(of: start..<document.main.range(node).upperBound), selects: false)
+        editor?.show(document.main.source.utf16Range(of: document.main.nameRange(node)), selects: false, arrival: arrival)
     }
 
     /// Drafts it again, replacing any edits.
@@ -393,9 +392,9 @@ final class AttachedSchema: Identifiable {
                 analyzedRevision = revision
                 keepCopy()
                 if let outline { outline.update(document) } else { outline = SchemaOutlineModel(document) }
-                if let node = waitingReveal {
+                if let (node, arrival) = waitingReveal {
                     waitingReveal = nil
-                    reveal(node)
+                    reveal(node, arrival: arrival)
                 }
                 onChange?()
             }

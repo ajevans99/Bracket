@@ -210,6 +210,12 @@ public struct JSONTree: Sendable {
         return node
     }
 
+    /// What to point at to say which schema this is: its key, or its title if it has none, as when it's a whole
+    /// file.
+    public func nameRange(_ node: Node) -> Range<Int> {
+        keyRange(node) ?? child(node, key: "title").map(range) ?? markedRange(node)
+    }
+
     /// The part of a value to point at when something is wrong with it: a scalar itself, but for a
     /// container only its key or opening bracket, rather than everything in it.
     public func markedRange(_ node: Node) -> Range<Int> {

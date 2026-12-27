@@ -44,6 +44,19 @@ extension URL {
 
 /// The system services Bracket uses that differ between AppKit and UIKit.
 enum Platform {
+    /// How long it takes to go from one file of a schema to another.
+    static let arrivalTime = Duration.milliseconds(300)
+    /// What that looks like, or `nil` for someone who prefers less motion.
+    static var arrival: Animation? { reducesMotion ? nil : .smooth(duration: 0.3) }
+
+    static var reducesMotion: Bool {
+        #if os(macOS)
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        #else
+        UIAccessibility.isReduceMotionEnabled
+        #endif
+    }
+
     /// Puts `text` on the clipboard as plain text, and also as `type` if given.
     static func copy(_ text: String, as type: UTType? = nil) {
         #if os(macOS)

@@ -297,7 +297,7 @@ final class EditorUITextView: UITextView, EditorTextView {
         return textRange(from: start, to: end)
     }
 
-    func show(_ range: NSRange, selects: Bool, takesFocus: Bool) {
+    func show(_ range: NSRange, selects: Bool, takesFocus: Bool, arrival: Arrival) {
         selectedRange = selects ? range : NSRange(location: range.location, length: 0)
         scrollToSelection()
         // Without a hardware keyboard, focus would bring up the onscreen one over the problem list.
@@ -309,6 +309,7 @@ final class EditorUITextView: UITextView, EditorTextView {
                 guard !isTracking, scrollToSelection() else { break }
                 try? await Task.sleep(for: .milliseconds(25))
             }
+            if arrival == .enter { try? await Task.sleep(for: Platform.arrivalTime) }
             flash(range)
         }
     }

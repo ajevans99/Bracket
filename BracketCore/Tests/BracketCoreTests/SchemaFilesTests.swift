@@ -228,6 +228,13 @@ struct SchemaFilesTests {
         #expect(try await failure(#"{"allOf": [{"$ref": "a.json"}]}"#) != nil)
     }
 
+    /// What's pointed out after going to a definition.
+    @Test(arguments: [("/$defs/a", "\"a\""), ("", "\"Whole\""), ("/allOf/0", "\"First\""), ("/allOf/1", "{")])
+    func pointsOutWhatADefinitionIsCalled(_ pointer: String, _ expected: String) throws {
+        let tree = try JSONTree.parse(#"{"title": "Whole", "$defs": {"a": {"title": "A"}}, "allOf": [{"title": "First"}, {"type": "string"}]}"#)
+        #expect(tree.source.string(in: tree.nameRange(try #require(tree.node(atPointer: pointer)))) == expected)
+    }
+
     /// Choices, conditions and `contentSchema` work the same across files.
     @Test func findsWhichChoiceFits() async throws {
         let files = Files(files: [

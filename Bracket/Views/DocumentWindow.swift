@@ -277,6 +277,8 @@ private struct DocumentContent: View {
     var isCompact: Bool
     /// Its editor stays once it's been opened, for the same reasons as the document's.
     @State private var openedSchema: AttachedSchema.ID?
+    /// How far text moves as one file gives way to another. A hint of direction is enough.
+    private static let travel: CGFloat = 60
 
     var body: some View {
         VStack(spacing: 0) {
@@ -287,6 +289,7 @@ private struct DocumentContent: View {
                 if !session.isReadOnlyText {
                     editor
                         .opacity(showsEditor ? 1 : 0)
+                        .offset(x: session.subject == .document ? 0 : -Self.travel)
                         .allowsHitTesting(showsEditor)
                         .accessibilityHidden(!showsEditor)
                 }
@@ -294,12 +297,15 @@ private struct DocumentContent: View {
                     let isShowing = session.subject == .schema && session.related == nil
                     AttachedSchemaView(session: session, schema: schema, isCompact: isCompact, isShowing: isShowing)
                         .opacity(isShowing ? 1 : 0)
+                        // The document is to its left, and the schema's other files to its right.
+                        .offset(x: isShowing ? 0 : session.subject == .document ? Self.travel : -Self.travel)
                         .allowsHitTesting(isShowing)
                         .id(schema.id)
                 }
                 if session.subject == .schema, let schema = session.related {
                     AttachedSchemaView(session: session, schema: schema, isCompact: isCompact, isShowing: true)
                         .id(schema.id)
+                        .transition(.offset(x: Self.travel).combined(with: .opacity))
                 }
                 if session.subject == .document {
                     switch session.mode {

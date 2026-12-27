@@ -33,6 +33,16 @@ struct EditorSource {
     var follow: (Int) -> Void = { _ in }
 }
 
+/// How an editor gets to a place.
+enum Arrival {
+    /// Right away.
+    case jump
+    /// From another place in the text that's showing.
+    case scroll
+    /// While the editor itself is still coming into view.
+    case enter
+}
+
 /// What the schema says about a value in the editor.
 nonisolated struct EditorNote: Equatable, Sendable {
     /// Where the value's key starts, or the value itself if it has none. In UTF-16 units, and moved
@@ -50,7 +60,7 @@ protocol EditorTextView: AnyObject {
     /// Scrolls to text and draws attention to it.
     ///
     /// - Parameter selects: Whether to select it, or only put the insertion point at its start.
-    func show(_ range: NSRange, selects: Bool, takesFocus: Bool)
+    func show(_ range: NSRange, selects: Bool, takesFocus: Bool, arrival: Arrival)
     /// Styles the paragraphs with `ranges` in them again.
     func restyle(_ ranges: [NSRange])
     func restyleAll()
@@ -81,7 +91,7 @@ protocol EditorTextView: AnyObject {
 final class EditorModel {
     @ObservationIgnored private weak var view: (any EditorTextView)?
     @ObservationIgnored private var storedText: String
-    @ObservationIgnored private var pendingShow: (range: NSRange, selects: Bool)?
+    @ObservationIgnored private var pendingShow: (range: NSRange, selects: Bool, arrival: Arrival)?
     /// Where each line starts, for line numbers and the insertion point's position.
     @ObservationIgnored private(set) var lines: LineIndex
     @ObservationIgnored private(set) var marks: [EditorMark] = []
@@ -187,12 +197,12 @@ final class EditorModel {
 
     /// - Parameter selects: Whether to select it. Typing replaces what's selected, so don't for more
     ///   than someone would mean to replace.
-    func show(_ range: NSRange, selects: Bool = true) {
+    func show(_ range: NSRange, selects: Bool = true, arrival: Arrival = .jump) {
         let location = min(range.location, length)
         let range = NSRange(location: location, length: min(range.length, length - location))
         reveal(range)
         selectedRange = selects ? range : NSRange(location: location, length: 0)
-        if let view { view.show(range, selects: selects, takesFocus: true) } else { pendingShow = (range, selects) }
+        if let view { view.show(range, selects: selects, takesFocus: true, arrival: arrival) } else { pendingShow = (range, selects, arrival) }
     }
 
     func setMarks(_ marks: [EditorMark]) {
@@ -426,10 +436,10 @@ final class EditorModel {
 
     /// Shows what was asked for before the view was on screen, with a size to scroll in.
     func viewDidLayOut() {
-        guard let (range, selects) = pendingShow else { return }
+        guard let (range, selects, arrival) = pendingShow else { return }
         pendingShow = nil
         // Not while it's being laid out.
-        Task { view?.show(range, selects: selects, takesFocus: false) }
+        Task { view?.show(range, selects: selects, takesFocus: false, arrival: arrival) }
     }
 
     func detach(_ view: some EditorTextView) {

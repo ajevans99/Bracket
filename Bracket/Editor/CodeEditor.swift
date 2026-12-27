@@ -65,6 +65,7 @@ struct CodeEditor: NSViewRepresentable {
             guard editedMask.contains(.editedCharacters), !isLoading else { return }
             model.edited(textStorage.string as NSString, range: editedRange, delta: delta)
             textView?.popover.close()
+            textView?.textChangedUnderPointer()
             // Room for the line numbers is made in `layout`, because TextKit is still processing the edit.
             textView?.container?.needsLayout = true
         }
@@ -200,6 +201,45 @@ final class EditorContainer: NSView {
     }
 
     /// Keeps the numbers beside the lines on screen.
+    /// What's showing now, to slide away.
+    func picture() -> CGImage? {
+        guard let picture = scrollView.bitmapImageRepForCachingDisplay(in: scrollView.bounds) else { return nil }
+        scrollView.cacheDisplay(in: scrollView.bounds, to: picture)
+        return picture.cgImage
+    }
+
+    /// Slides from what was showing to what is, in the direction it was scrolled.
+    ///
+    /// The text is already there. Scrolling through what's in between would mean laying it out on the way, and
+    /// each estimate of its height that turns out wrong would show as a jump.
+    func slide(from old: CGImage, by distance: CGFloat) {
+        guard let layer = scrollView.layer, let parent = layer.superlayer else { return }
+        let leaving = CALayer()
+        leaving.contents = old
+        leaving.contentsScale = window?.backingScaleFactor ?? 2
+        leaving.contentsGravity = .resize
+        leaving.frame = layer.frame
+        leaving.opacity = 0
+        parent.addSublayer(leaving)
+        // Down in the text is up on screen for what leaves.
+        let isFlipped = parent.contentsAreFlipped()
+        let travel = min(abs(distance), 90) * (distance > 0 ? 1 : -1) * (isFlipped ? 1 : -1)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { leaving.removeFromSuperlayer() }
+        for (layer, isLeaving) in [(leaving, true), (layer, false)] {
+            let move = CABasicAnimation(keyPath: "transform.translation.y")
+            (move.fromValue, move.toValue) = isLeaving ? (0, -travel) : (travel, 0)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            (fade.fromValue, fade.toValue) = isLeaving ? (1, 0) : (0, 1)
+            let group = CAAnimationGroup()
+            group.animations = [move, fade]
+            group.duration = 0.3
+            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+            layer.add(group, forKey: "slide")
+        }
+        CATransaction.commit()
+    }
+
     @objc private func scrolled() {
         let visible = scrollView.contentView.documentVisibleRect
         let frame = NSRect(x: 0, y: visible.minY, width: textView.gutterWidth, height: visible.height)
@@ -310,16 +350,75 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         undoManager?.setActionName(name)
     }
 
-    func show(_ range: NSRange, selects: Bool, takesFocus: Bool) {
+    func show(_ range: NSRange, selects: Bool, takesFocus: Bool, arrival: Arrival) {
         setSelectedRange(selects ? range : NSRange(location: range.location, length: 0))
-        scrollToSelection()
         if takesFocus, !isHiddenOrHasHiddenAncestor { window?.makeFirstResponder(self) }
+        guard arrival == .jump else {
+            arrive(at: range, arrival)
+            return
+        }
+        scrollToSelection()
         // Text that hasn't been laid out has an estimated height, so the first scroll can land
         // beside it. Once it's on screen its place is known.
         Task {
             scrollToSelection()
-            if range.length > 0, range.length < 2_000 { showFindIndicator(for: range) }
+            point(out: range)
         }
+    }
+
+    private func point(out range: NSRange) {
+        if range.length > 0, range.length < 2_000, NSMaxRange(range) <= content.length { showFindIndicator(for: range) }
+    }
+
+    /// Goes to what a reference leads to, and then points it out.
+    private func arrive(at range: NSRange, _ arrival: Arrival) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let start = clip.bounds.minY
+        let old = arrival == .scroll && !Platform.reducesMotion ? container?.picture() : nil
+        // Text that hasn't been laid out has an estimated height. Once it's there its place is known.
+        for _ in 0..<2 {
+            center(range)
+            textLayoutManager?.textViewportLayoutController.layoutViewport()
+        }
+        let distance = clip.bounds.minY - start
+        let moves = abs(distance) > 1
+        if let old, moves { container?.slide(from: old, by: distance) }
+        Task {
+            // The picture that pops out is of the text as it's drawn, so not while it's moving.
+            if !Platform.reducesMotion, arrival == .enter || moves { try? await Task.sleep(for: Platform.arrivalTime) }
+            center(range)
+            point(out: range)
+        }
+    }
+
+    /// Scrolls so that there's text to see on both sides of a place, unless it's already well in view.
+    private func center(_ range: NSRange) {
+        guard let clip = enclosingScrollView?.contentView, let goal = centered(range), let place = rects(NSRange(location: range.location, length: 1)).first
+        else { return }
+        let (top, bottom) = (visibleTop + (model?.pinnedHeight(over: range.location) ?? 0), clip.bounds.maxY - (enclosingScrollView?.contentInsets.bottom ?? 0))
+        let margin = (bottom - top) * 0.1
+        if place.minY < top + margin || place.maxY > bottom - margin { scroll(toY: goal) }
+    }
+
+    /// Where to scroll to for a place to be a third of the way down, or as near to that as it goes.
+    private func centered(_ range: NSRange) -> CGFloat? {
+        guard let scrollView = enclosingScrollView, let layoutManager = textLayoutManager, let content = layoutManager.textContentManager,
+            let start = content.location(content.documentRange.location, offsetBy: range.location)
+        else { return nil }
+        layoutManager.ensureLayout(for: NSTextRange(location: start))
+        guard let place = rects(NSRange(location: range.location, length: 1)).first else { return nil }
+        let (insets, height) = (scrollView.contentInsets, scrollView.contentView.bounds.height)
+        let highest = -insets.top
+        let lowest = max(frame.height + insets.bottom - height, highest)
+        return min(max(place.minY - insets.top - (height - insets.top - insets.bottom) / 3, highest), lowest)
+    }
+
+    private func scroll(toY y: CGFloat) {
+        guard let scrollView = enclosingScrollView else { return }
+        let clip = scrollView.contentView
+        guard abs(y - clip.bounds.minY) > 0.1 else { return }
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
+        scrollView.reflectScrolledClipView(clip)
     }
 
     private func scrollToSelection() {
@@ -511,14 +610,114 @@ final class EditorNSTextView: NSTextView, EditorTextView {
                 rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: ["marks": true]))
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        followKeys()
+    }
+
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        popover.point(at: marks(at: convert(event.locationInWindow, from: nil)))
+        pointClickable(with: event.modifierFlags, at: event.locationInWindow)
+        popover.point(at: clickable == nil ? marks(at: convert(event.locationInWindow, from: nil)) : nil)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
         popover.point(at: nil)
+        stopFollowingKeys()
+    }
+
+    // MARK: What ⌘ makes clickable
+
+    /// What's under the pointer while ⌘ is down.
+    private var clickable: Clickable?
+    private var highlight: ClickableHighlight?
+    /// Tells when ⌘ goes down and up, because only the view with the keyboard is told that otherwise.
+    private var keyMonitor: Any?
+
+    private func followKeys() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated {
+                if let self, let window = self.window { self.pointClickable(with: event.modifierFlags, at: window.mouseLocationOutsideOfEventStream) }
+            }
+            return event
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(clearClickable), name: NSWindow.didResignKeyNotification, object: window)
+    }
+
+    private func stopFollowingKeys() {
+        clearClickable()
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+    }
+
+    /// Highlights what a click would follow, all of it, so it's clear what that is.
+    private func pointClickable(with flags: NSEvent.ModifierFlags, at point: NSPoint) {
+        guard flags.intersection([.command, .shift, .option, .control]) == .command, window != nil, !isHiddenOrHasHiddenAncestor else {
+            clearClickable()
+            return
+        }
+        let new = clickable(at: convert(point, from: nil))
+        guard new != clickable else {
+            if new != nil { NSCursor.pointingHand.set() }
+            return
+        }
+        clearClickable()
+        guard let new else { return }
+        highlight(new)
+        popover.point(at: nil)
+        NSCursor.pointingHand.set()
+    }
+
+    private func highlight(_ new: Clickable) {
+        guard let layoutManager = textLayoutManager, let range = textRange(new.range) else { return }
+        clickable = new
+        let highlight = ClickableHighlight(rects: rects(new.range))
+        // Behind the text, which is drawn in views of its own.
+        addSubview(highlight, positioned: .below, relativeTo: nil)
+        self.highlight = highlight
+        for attribute in [NSAttributedString.Key.foregroundColor, .underlineColor] {
+            layoutManager.addRenderingAttribute(attribute, value: NSColor.alternateSelectedControlTextColor, for: range)
+        }
+    }
+
+    @objc private func clearClickable() {
+        guard let old = clickable else { return }
+        clickable = nil
+        highlight?.removeFromSuperview()
+        highlight = nil
+        if let layoutManager = textLayoutManager, let range = textRange(old.range) {
+            for attribute in [NSAttributedString.Key.foregroundColor, .underlineColor] { layoutManager.removeRenderingAttribute(attribute, for: range) }
+        }
+        NSCursor.iBeam.set()
+    }
+
+    /// What was highlighted may be somewhere else now.
+    func textChangedUnderPointer() { if clickable != nil { Task { clearClickable() } } }
+
+    private func clickable(at point: NSPoint) -> Clickable? {
+        guard let source = model?.source else { return nil }
+        let found = LinkFinder.clickable(in: content, at: characterIndexForInsertion(at: point), isReference: source.isReference)
+        // The nearest text can be beside the pointer rather than under it.
+        return found.flatMap { found in rects(found.range).contains { $0.insetBy(dx: -2, dy: 0).contains(point) } ? found : nil }
+    }
+
+    private func textRange(_ range: NSRange) -> NSTextRange? {
+        guard let content = textLayoutManager?.textContentManager, NSMaxRange(range) <= self.content.length,
+            let start = content.location(content.documentRange.location, offsetBy: range.location),
+            let end = content.location(start, offsetBy: range.length)
+        else { return nil }
+        return NSTextRange(location: start, end: end)
+    }
+
+    private func open(_ clickable: Clickable) {
+        clearClickable()
+        switch clickable.destination {
+        case .definition: model?.source?.follow(clickable.range.location)
+        case .link(let url): Platform.open(url)
+        }
     }
 
     private func marks(at point: NSPoint) -> MarkPopover.Target? {
@@ -552,6 +751,7 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         if window == nil {
             popover.close()
             model?.dismissSuggestions()
+            stopFollowingKeys()
         }
     }
 
@@ -563,47 +763,27 @@ final class EditorNSTextView: NSTextView, EditorTextView {
             model?.toggleFold(at: fold)
             return
         }
-        if event.modifierFlags.contains(.command), let place = reference(at: event) {
-            model?.source?.follow(place)
-        } else if event.modifierFlags.contains(.command), let url = link(at: event) {
-            Platform.open(url)
+        if event.modifierFlags.contains(.command), let clickable = clickable(at: convert(event.locationInWindow, from: nil)) {
+            open(clickable)
         } else {
             super.mouseDown(with: event)
         }
     }
 
-    private func location(at event: NSEvent) -> Int { characterIndexForInsertion(at: convert(event.locationInWindow, from: nil)) }
-
-    private func reference(at event: NSEvent) -> Int? {
-        let location = location(at: event)
-        return model?.source?.isReference(location) == true ? location : nil
-    }
-
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event)
         guard let menu else { return nil }
-        var items: [NSMenuItem] = []
-        if let place = reference(at: event) {
-            items.append(NSMenuItem(title: String(localized: "Go to Definition"), action: #selector(followReference), keyEquivalent: ""))
-            items[0].representedObject = place
-        }
-        if let url = link(at: event) {
-            items.append(NSMenuItem(title: String(localized: "Open Link"), action: #selector(openLink), keyEquivalent: ""))
-            items[items.count - 1].representedObject = url
-        }
-        guard !items.isEmpty else { return menu }
-        for item in items { item.target = self }
-        for item in (items + [.separator()]).reversed() { menu.insertItem(item, at: 0) }
+        guard let clickable = clickable(at: convert(event.locationInWindow, from: nil)) else { return menu }
+        let title = clickable.destination == .definition ? String(localized: "Go to Definition") : String(localized: "Open Link")
+        let item = NSMenuItem(title: title, action: #selector(openClickable), keyEquivalent: "")
+        item.target = self
+        item.representedObject = clickable
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
         return menu
     }
 
-    @objc private func followReference(_ item: NSMenuItem) { if let place = item.representedObject as? Int { model?.source?.follow(place) } }
-
-    @objc private func openLink(_ item: NSMenuItem) { if let url = item.representedObject as? URL { Platform.open(url) } }
-
-    private func link(at event: NSEvent) -> URL? {
-        LinkFinder.link(in: string as NSString, at: location(at: event))
-    }
+    @objc private func openClickable(_ item: NSMenuItem) { if let clickable = item.representedObject as? Clickable { open(clickable) } }
 
     func startFind() {
         window?.makeFirstResponder(self)
@@ -623,6 +803,29 @@ final class EditorNSTextView: NSTextView, EditorTextView {
         model?.dismissSuggestions()
         container?.gutter.needsDisplay = true
         return super.resignFirstResponder()
+    }
+}
+
+/// The background of what's clickable while ⌘ is down. The text over it turns white.
+private final class ClickableHighlight: NSView {
+    private let parts: [CGRect]
+
+    init(rects: [CGRect]) {
+        let area = rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -3, dy: -1)
+        parts = rects.map { $0.insetBy(dx: -2, dy: 0).offsetBy(dx: -area.minX, dy: -area.minY) }
+        super.init(frame: area)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlAccentColor.setFill()
+        for part in parts { NSBezierPath(roundedRect: part, xRadius: 4, yRadius: 4).fill() }
     }
 }
 #endif
