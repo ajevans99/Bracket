@@ -33,10 +33,7 @@ done
 [ -z "$build_number" ] || [[ $build_number =~ ^[1-9][0-9]*(\.[0-9]+){0,2}$ ]] ||
     die "\"$build_number\" isn't a build number. Use up to three numbers, such as 12 or 12.1."
 
-# A beta's build number ends in a lowercase letter: 27C5035i, where a release is 27A9275.
-xcode_build=$(xcodebuild -version | awk '/Build version/ { print $3 }')
-[[ ! $xcode_build =~ [a-z]$ ]] ||
-    die "Xcode $xcode_build is a beta, which App Store Connect rejects. Set DEVELOPER_DIR to a release."
+require_release_xcode
 
 authentication=(-allowProvisioningUpdates)
 if [ -n "${ASC_KEY_PATH:-}" ]; then

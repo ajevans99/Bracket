@@ -29,3 +29,13 @@ begin_group() {
 end_group() {
     if [ "${GITHUB_ACTIONS:-}" = true ]; then echo "::endgroup::"; fi
 }
+
+# Refuses to run with a beta Xcode: App Store Connect rejects its builds, and downloads shouldn't
+# depend on a beta SDK either. A beta's build number ends in a lowercase letter: 27C5035i, where a
+# release is 27A9275.
+require_release_xcode() {
+    local build
+    build=$(xcodebuild -version | awk '/Build version/ { print $3 }')
+    [[ ! $build =~ [a-z]$ ]] ||
+        die "Xcode $build is a beta. Set DEVELOPER_DIR to a release, such as /Applications/Xcode.app/Contents/Developer."
+}
