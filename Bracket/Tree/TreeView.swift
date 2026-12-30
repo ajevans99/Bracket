@@ -390,8 +390,8 @@ enum TreeCount {
     /// Such as “3 keys” or “12 items”.
     static func text(_ count: Int, _ kind: JSONKind) -> String {
         kind == .object
-            ? (count == 1 ? String(localized: "1 key") : String(localized: "\(count.formatted()) keys"))
-            : (count == 1 ? String(localized: "1 item") : String(localized: "\(count.formatted()) items"))
+            ? String(localized: "\(count) keys")
+            : String(localized: "\(count) items")
     }
 }
 

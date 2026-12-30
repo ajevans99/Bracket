@@ -106,3 +106,5 @@ To try View JSON on iPhone, iPad, or Apple Vision Pro, open https://api.github.c
 | Apple Vision Pro | 3840 × 2160 |
 
 In this order: a problem and its rule, the tree, a schema’s outline, a comparison.
+
+For localized storefront copy, see [the localization drafts](app-store-localizations) and [rollout guide](localization.md).
