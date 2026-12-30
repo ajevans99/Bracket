@@ -11,6 +11,7 @@ struct ProblemTranslator {
 
     private var problems: [Problem] = []
     private var total = 0
+    private var lastIdentity: String?
     private var resolver: PathResolver
 
     init(instance: JSONTree, schema: SchemaDocument?) {
@@ -28,21 +29,29 @@ struct ProblemTranslator {
         return ValidationReport(problems: problems, total: total, duration: .now - start)
     }
 
-    mutating func add(_ message: String, at node: JSONTree.Node, keyword: String) {
-        append(
-            Problem(
-                id: 0, message: message, node: node, path: instance.path(node), range: instance.range(node),
-                rule: Problem.Rule(keyword: keyword, pointer: "", isStandard: true)))
+    private struct Translated {
+        var problem: Problem
+        var identity: String
     }
 
-    private mutating func append(_ problem: Problem) {
+    mutating func add(_ message: String, at node: JSONTree.Node, keyword: String) {
+        append(
+            Translated(
+                problem: Problem(
+                    id: 0, message: message, node: node, path: instance.path(node), range: instance.range(node),
+                    rule: Problem.Rule(keyword: keyword, pointer: "", isStandard: true)),
+                identity: message))
+    }
+
+    private mutating func append(_ translated: Translated) {
         // Two parts of a schema can make the same demand.
-        if problems.last?.message == problem.message, problems.last?.node == problem.node { return }
+        if lastIdentity == translated.identity, problems.last?.node == translated.problem.node { return }
         total += 1
         guard problems.count < SchemaValidator.problemLimit else { return }
-        var problem = problem
+        var problem = translated.problem
         problem.id = total
         problems.append(problem)
+        lastIdentity = translated.identity
     }
 
     // MARK: Annotations
@@ -72,7 +81,7 @@ struct ProblemTranslator {
 
     // MARK: Errors
 
-    private mutating func translate(_ error: ValidationError) -> [Problem] {
+    private mutating func translate(_ error: ValidationError) -> [Translated] {
         let nested = error.errors ?? []
         switch error.keyword {
         case "anyOf", "oneOf":
@@ -87,7 +96,7 @@ struct ProblemTranslator {
 
     /// When only one option is meant for this kind of value, its problems are the ones to fix.
     /// Otherwise there's one problem, with why each option doesn't fit.
-    private mutating func translateChoice(_ error: ValidationError, _ nested: [ValidationError]) -> [Problem] {
+    private mutating func translateChoice(_ error: ValidationError, _ nested: [ValidationError]) -> [Translated] {
         let prefix = error.keywordLocation.jsonPointerString + "/"
         let place = error.instanceLocation.jsonPointerString
         var options: [(name: Substring, errors: [ValidationError])] = []
@@ -119,23 +128,26 @@ struct ProblemTranslator {
         }
         if likely.count == 1 { return likely[0].errors.flatMap { translate($0) } }
         var choice = problem(error, choiceMessage(error, matchesNone: true))
-        choice.alternatives = options.prefix(20).flatMap { $0.errors.prefix(1).flatMap { translate($0).prefix(1) } }
-        for index in choice.alternatives.indices { choice.alternatives[index].id = index }
+        choice.problem.alternatives = options.prefix(20).flatMap { $0.errors.prefix(1).flatMap { translate($0).prefix(1).map(\.problem) } }
+        for index in choice.problem.alternatives.indices { choice.problem.alternatives[index].id = index }
         return [choice]
     }
 
-    private func choiceMessage(_ error: ValidationError, matchesNone: Bool) -> String {
-        guard matchesNone else { return "Fits more than one of the allowed options. It must fit exactly one." }
-        return "Doesn’t fit any of the \(ruleValue(error).map { $0.tree.childCount($0.node) } ?? 0) allowed options."
+    private func choiceMessage(_ error: ValidationError, matchesNone: Bool) -> CoreStrings.Message {
+        guard matchesNone else { return CoreStrings.message("Fits more than one of the allowed options. It must fit exactly one.") }
+        return CoreStrings.message(
+            "Doesn’t fit any of the %@ allowed options.", .init(verbatim: String(ruleValue(error).map { $0.tree.childCount($0.node) } ?? 0)))
     }
 
-    private mutating func problem(_ error: ValidationError, _ message: String) -> Problem {
+    private mutating func problem(_ error: ValidationError, _ message: CoreStrings.Message) -> Translated {
         let node = resolver.node(atPointer: error.instanceLocation.jsonPointerString)
         let rule = rule(of: error)
         let isUnwantedKey = error.keyword == "boolean" || rule.pointer.contains("/propertyNames")
         let range = isUnwantedKey ? instance.keyRange(node) ?? instance.markedRange(node) : instance.markedRange(node)
         let isUnchecked = ["$ref", "$dynamicRef"].contains(error.keyword) && (error.errors ?? []).isEmpty
-        return Problem(id: 0, message: message, node: node, path: instance.path(node), range: range, rule: rule, isUnchecked: isUnchecked)
+        return Translated(
+            problem: Problem(id: 0, message: message.localized, node: node, path: instance.path(node), range: range, rule: rule, isUnchecked: isUnchecked),
+            identity: message.english)
     }
 
     private func rule(of error: ValidationError) -> Problem.Rule {
@@ -161,80 +173,104 @@ struct ProblemTranslator {
 
     // MARK: Words
 
-    private mutating func missingKeys(_ error: ValidationError) -> String? {
+    private mutating func missingKeys(_ error: ValidationError) -> CoreStrings.Message? {
         guard let (tree, node) = ruleValue(error), tree.kind(node) == .array else { return nil }
         let object = resolver.node(atPointer: error.instanceLocation.jsonPointerString)
         let missing = tree.children(node).compactMap(tree.string).filter { instance.child(object, key: $0) == nil }
         guard !missing.isEmpty else { return nil }
-        return "Missing \(Self.list(missing.map { "“\($0)”" }, "and"))."
+        return CoreStrings.message("Missing %@.", Self.diagnosticList(missing.map { .init(verbatim: "“\($0)”") }, isAnd: true))
     }
 
-    private mutating func sentence(_ error: ValidationError) -> String {
+    private mutating func sentence(_ error: ValidationError) -> CoreStrings.Message {
         let value = ruleValue(error)
-        let number = value.map { $0.tree.text($0.node) } ?? ""
+        let number = CoreStrings.Message(verbatim: value.map { $0.tree.text($0.node) } ?? "")
         let count = value.flatMap { $0.tree.integer($0.node) }
-        func plural(_ word: String) -> String { "\(number) \(word)\(count == 1 ? "" : "s")" }
         switch error.keyword {
         case "type":
             guard let (tree, node) = value else { break }
             let types = tree.string(node).map { [$0] } ?? tree.children(node).compactMap(tree.string)
             let actual = actualKind(error)
-            return "Must be \(Self.list(types.map(Self.noun), "or")), not \(actual)."
+            return CoreStrings.message("Must be %@, not %@.", Self.diagnosticList(types.map(Self.diagnosticNoun)), actual)
         case "enum":
             guard let (tree, node) = value else { break }
-            let values = tree.children(node).prefix(8).map { Self.inline(tree, $0) }
+            let values = tree.children(node).prefix(8).map { CoreStrings.Message(verbatim: Self.inline(tree, $0)) }
             let more = tree.childCount(node) - values.count
-            return "Must be \(more > 0 ? values.joined(separator: ", ") + ", or one of \(more) more" : Self.list(values, "or"))."
+            let options =
+                more > 0
+                ? CoreStrings.message("%@, or one of %@ more", Self.diagnosticJoin(values), .init(verbatim: String(more)))
+                : Self.diagnosticList(values)
+            return CoreStrings.message("Must be %@.", options)
         case "const":
             guard let (tree, node) = value else { break }
-            return "Must be \(Self.inline(tree, node))."
-        case "minimum": return "Must be at least \(number)."
-        case "maximum": return "Must be at most \(number)."
-        case "exclusiveMinimum": return "Must be greater than \(number)."
-        case "exclusiveMaximum": return "Must be less than \(number)."
-        case "multipleOf": return "Must be a multiple of \(number)."
-        case "minLength": return count == 1 ? "Can’t be empty." : "Must have at least \(plural("character"))."
-        case "maxLength": return "Must have at most \(plural("character"))."
-        case "pattern": return value.flatMap { $0.tree.string($0.node) }.map { "Must match the pattern \($0)" } ?? "Must match a pattern."
-        case "format": return value.flatMap { $0.tree.string($0.node) }.map { "Must be \(Self.formatNoun($0))." } ?? "Has the wrong format."
-        case "minItems": return "Must have at least \(plural("item"))."
-        case "maxItems": return "Must have at most \(plural("item"))."
-        case "uniqueItems": return "Items can’t repeat."
-        case "contains": return "Must contain an item that fits the schema’s “contains” rule."
-        case "minContains": return "Must contain at least \(plural("matching item"))."
-        case "maxContains": return "Must contain at most \(plural("matching item"))."
-        case "minProperties": return "Must have at least \(plural("key"))."
-        case "maxProperties": return "Must have at most \(plural("key"))."
+            return CoreStrings.message("Must be %@.", .init(verbatim: Self.inline(tree, node)))
+        case "minimum": return CoreStrings.message("Must be at least %@.", number)
+        case "maximum": return CoreStrings.message("Must be at most %@.", number)
+        case "exclusiveMinimum": return CoreStrings.message("Must be greater than %@.", number)
+        case "exclusiveMaximum": return CoreStrings.message("Must be less than %@.", number)
+        case "multipleOf": return CoreStrings.message("Must be a multiple of %@.", number)
+        case "minLength":
+            return count == 1 ? CoreStrings.message("Can’t be empty.") : CoreStrings.message("Must have at least %@ characters.", number)
+        case "maxLength":
+            return CoreStrings.message(count == 1 ? "Must have at most %@ character." : "Must have at most %@ characters.", number)
+        case "pattern":
+            return value.flatMap { $0.tree.string($0.node) }.map { CoreStrings.message("Must match the pattern %@", .init(verbatim: $0)) }
+                ?? CoreStrings.message("Must match a pattern.")
+        case "format":
+            return value.flatMap { $0.tree.string($0.node) }.map { CoreStrings.message("Must be %@.", Self.formatNoun($0)) }
+                ?? CoreStrings.message("Has the wrong format.")
+        case "minItems":
+            return CoreStrings.message(count == 1 ? "Must have at least %@ item." : "Must have at least %@ items.", number)
+        case "maxItems":
+            return CoreStrings.message(count == 1 ? "Must have at most %@ item." : "Must have at most %@ items.", number)
+        case "uniqueItems": return CoreStrings.message("Items can’t repeat.")
+        case "contains": return CoreStrings.message("Must contain an item that fits the schema’s “contains” rule.")
+        case "minContains":
+            return CoreStrings.message(count == 1 ? "Must contain at least %@ matching item." : "Must contain at least %@ matching items.", number)
+        case "maxContains":
+            return CoreStrings.message(count == 1 ? "Must contain at most %@ matching item." : "Must contain at most %@ matching items.", number)
+        case "minProperties":
+            return CoreStrings.message(count == 1 ? "Must have at least %@ key." : "Must have at least %@ keys.", number)
+        case "maxProperties":
+            return CoreStrings.message(count == 1 ? "Must have at most %@ key." : "Must have at most %@ keys.", number)
         case "dependentRequired":
             guard let (tree, node) = value, tree.kind(node) == .object else { break }
             let object = resolver.node(atPointer: error.instanceLocation.jsonPointerString)
-            var sentences: [String] = []
+            var sentences: [CoreStrings.Message] = []
             for trigger in tree.children(node) where instance.child(object, key: tree.key(trigger) ?? "") != nil && tree.kind(trigger) == .array {
                 let missing = tree.children(trigger).compactMap(tree.string).filter { instance.child(object, key: $0) == nil }
                 guard !missing.isEmpty else { continue }
                 sentences.append(
-                    "Missing \(Self.list(missing.map { "“\($0)”" }, "and")), which \(missing.count == 1 ? "goes" : "go") with “\(tree.key(trigger) ?? "")”.")
+                    CoreStrings.message(
+                        missing.count == 1 ? "Missing %@, which goes with “%@”." : "Missing %@, which go with “%@”.",
+                        Self.diagnosticList(missing.map { .init(verbatim: "“\($0)”") }, isAnd: true), .init(verbatim: tree.key(trigger) ?? "")))
             }
-            if !sentences.isEmpty { return sentences.joined(separator: " ") }
-        case "not": return "Fits a schema it must not fit."
+            if !sentences.isEmpty {
+                return CoreStrings.join(sentences, separator: " ")
+            }
+        case "not": return CoreStrings.message("Fits a schema it must not fit.")
         case "boolean":
             let location = error.instanceLocation.jsonPointerString
-            guard let name = JSONPath.tokens(ofPointer: location).last else { return "No value is allowed here." }
+            guard let name = JSONPath.tokens(ofPointer: location).last else { return CoreStrings.message("No value is allowed here.") }
             let isItem = ["items", "unevaluatedItems", "additionalItems"].contains(rule(of: error).keyword)
-            return isItem ? "Has more items than allowed." : "“\(name)” isn’t an allowed key."
+            return isItem
+                ? CoreStrings.message("Has more items than allowed.")
+                : CoreStrings.message("“%@” isn’t an allowed key.", .init(verbatim: name))
         case "$ref", "$dynamicRef":
             guard let schema, let value, let reference = schema.unresolvedReference(at: value.node) else { break }
-            return "Not checked. " + schema.explanation(of: reference, isShort: true)
+            // Reference explanation still has its own English-only fallback.
+            return .init(verbatim: "Not checked. " + schema.explanation(of: reference, isShort: true))
         default: break
         }
-        return error.message.isEmpty ? "Doesn’t follow the “\(error.keyword)” rule." : error.message + (error.message.hasSuffix(".") ? "" : ".")
+        return error.message.isEmpty
+            ? CoreStrings.message("Doesn’t follow the “%@” rule.", .init(verbatim: error.keyword))
+            : .init(verbatim: error.message + (error.message.hasSuffix(".") ? "" : "."))
     }
 
-    private mutating func actualKind(_ error: ValidationError) -> String {
+    private mutating func actualKind(_ error: ValidationError) -> CoreStrings.Message {
         let node = resolver.node(atPointer: error.instanceLocation.jsonPointerString)
         switch instance.kind(node) {
-        case .number: return ruleWantsInteger(error) ? instance.text(node) : "a number"
-        case let kind: return Self.noun(String(describing: kind))
+        case .number: return ruleWantsInteger(error) ? .init(verbatim: instance.text(node)) : CoreStrings.message("a number")
+        case let kind: return Self.diagnosticNoun(String(describing: kind))
         }
     }
 
@@ -252,19 +288,45 @@ struct ProblemTranslator {
         }
     }
 
-    private static func formatNoun(_ format: String) -> String {
+    private static func diagnosticNoun(_ type: String) -> CoreStrings.Message {
+        switch type {
+        case "object": CoreStrings.message("an object")
+        case "array": CoreStrings.message("an array")
+        case "integer": CoreStrings.message("an integer")
+        case "null": CoreStrings.message("null")
+        case "boolean": CoreStrings.message("true or false")
+        case "string": CoreStrings.message("a string")
+        case "number": CoreStrings.message("a number")
+        default: CoreStrings.message("a %@", .init(verbatim: type))
+        }
+    }
+
+    private static func formatNoun(_ format: String) -> CoreStrings.Message {
         switch format {
-        case "email": "an email address"
-        case "date-time": "a date and time, such as 2026-01-31T09:30:00Z"
-        case "date": "a date, such as 2026-01-31"
-        case "time": "a time, such as 09:30:00Z"
-        case "uri": "a URL"
-        case "uri-reference": "a URL or relative path"
-        case "uuid": "a UUID"
-        case "ipv4": "an IPv4 address"
-        case "ipv6": "an IPv6 address"
-        case "hostname": "a host name"
-        default: "a valid \(format)"
+        case "email": CoreStrings.message("an email address")
+        case "date-time": CoreStrings.message("a date and time, such as 2026-01-31T09:30:00Z")
+        case "date": CoreStrings.message("a date, such as 2026-01-31")
+        case "time": CoreStrings.message("a time, such as 09:30:00Z")
+        case "uri": CoreStrings.message("a URL")
+        case "uri-reference": CoreStrings.message("a URL or relative path")
+        case "uuid": CoreStrings.message("a UUID")
+        case "ipv4": CoreStrings.message("an IPv4 address")
+        case "ipv6": CoreStrings.message("an IPv6 address")
+        case "hostname": CoreStrings.message("a host name")
+        default: CoreStrings.message("a valid %@", .init(verbatim: format))
+        }
+    }
+
+    private static func diagnosticJoin(_ items: [CoreStrings.Message]) -> CoreStrings.Message {
+        CoreStrings.join(items, separator: ", ")
+    }
+
+    private static func diagnosticList(_ items: [CoreStrings.Message], isAnd: Bool = false) -> CoreStrings.Message {
+        switch items.count {
+        case 0: .init(verbatim: "")
+        case 1: items[0]
+        case 2: CoreStrings.message(isAnd ? "%@ and %@" : "%@ or %@", items[0], items[1])
+        default: CoreStrings.message(isAnd ? "%@, and %@" : "%@, or %@", diagnosticJoin(Array(items.dropLast())), items[items.count - 1])
         }
     }
 

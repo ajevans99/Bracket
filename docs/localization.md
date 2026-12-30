@@ -32,8 +32,14 @@ have been captured on the shipped build.
 This is a first substantial localization pass: direct SwiftUI labels, commands,
 settings, navigator, schema controls, editor, tree, comparison, summary,
 share action, common application messages, and several Shortcuts labels.
-Not every dynamically constructed string is yet covered. BracketCore parser and
-schema validation diagnostics, some schema-generated descriptions, built-in
+BracketCore now has an independent SwiftPM diagnostic string table shared by
+the app and extension, covering syntax errors, syntax fix titles, and standard
+validation errors/constraints. The package preserves English diagnostic identity
+for deduplication, and only inserts user values as opaque string arguments.
+Not every dynamically constructed string is yet covered. BracketCore reference
+explanations, upstream validation fallback errors, schema preparation and
+embedded-content messages, some schema-generated descriptions, validator fix
+titles, built-in
 theme display names, macOS native About panel prose, and some Shortcuts metadata,
 parameter summaries and error descriptions still need separate localization
 work. Leaving them in English does not change serialized output or user content.

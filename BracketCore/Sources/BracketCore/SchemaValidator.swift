@@ -253,9 +253,14 @@ enum LargeStack {
     static func run<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
         try Task.checkCancellation()
         let priority = Task.currentPriority
+        // This explicitly created thread does not inherit task-local values.
+        let language = CoreStrings.language
         return try await withCheckedThrowingContinuation { continuation in
             let thread = Thread {
-                continuation.resume(with: Result { try autoreleasepool(invoking: work) })
+                continuation.resume(
+                    with: Result {
+                        try CoreStrings.$language.withValue(language) { try autoreleasepool(invoking: work) }
+                    })
             }
             thread.stackSize = size
             thread.qualityOfService = priority >= .userInitiated ? .userInitiated : .utility

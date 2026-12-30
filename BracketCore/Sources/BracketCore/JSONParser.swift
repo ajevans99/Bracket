@@ -24,7 +24,7 @@ extension JSONTree {
     /// - Throws: ``JSONSyntaxError`` or `CancellationError`.
     public static func parse(_ source: SourceText) throws -> JSONTree {
         guard source.count < sizeLimit else {
-            throw JSONSyntaxError(message: "Bracket can’t open files of 2 GB or more.", range: 0..<0, line: 1, column: 1)
+            throw JSONSyntaxError(message: CoreStrings.text("Bracket can’t open files of 2 GB or more."), range: 0..<0, line: 1, column: 1)
         }
         do {
             return try source.bytes.withUnsafeBufferPointer { bytes in
@@ -77,7 +77,7 @@ private struct JSONParser {
 
     mutating func parse() throws {
         skipWhitespace()
-        guard index < bytes.count else { throw Failure(message: "The document is empty.", range: 0..<0) }
+        guard index < bytes.count else { throw Failure(message: CoreStrings.text("The document is empty."), range: 0..<0) }
         try parseValue(keyStart: Record.none, keyHasEscapes: false)
 
         while let container = stack.last {
@@ -86,7 +86,8 @@ private struct JSONParser {
             guard index < bytes.count else {
                 let opening = Int(records[container].start)
                 throw Failure(
-                    message: isObject ? "This object has no closing brace." : "This array has no closing bracket.", range: opening..<opening + 1)
+                    message: isObject ? CoreStrings.text("This object has no closing brace.") : CoreStrings.text("This array has no closing bracket."),
+                    range: opening..<opening + 1)
             }
             let close = isObject ? JSONByte.closeBrace : JSONByte.closeBracket
             let byte = bytes[index]
@@ -101,7 +102,10 @@ private struct JSONParser {
                 index += 1
                 skipWhitespace()
                 if index < bytes.count, bytes[index] == close {
-                    throw Failure(message: "Remove the comma after the last \(isObject ? "key" : "item").", range: comma..<comma + 1, fix: Self.removeComma)
+                    throw Failure(
+                        message: isObject
+                            ? CoreStrings.text("Remove the comma after the last key.") : CoreStrings.text("Remove the comma after the last item."),
+                        range: comma..<comma + 1, fix: Self.removeComma)
                 }
                 guard index < bytes.count else { continue }
             }
@@ -111,7 +115,7 @@ private struct JSONParser {
 
         skipWhitespace()
         if index < bytes.count {
-            throw Failure(message: "There’s more text after the end of the JSON.", range: index..<tokenEnd())
+            throw Failure(message: CoreStrings.text("There’s more text after the end of the JSON."), range: index..<tokenEnd())
         }
     }
 
@@ -119,21 +123,25 @@ private struct JSONParser {
 
     private mutating func parseMember() throws {
         guard bytes[index] == JSONByte.quote else {
-            if bytes[index] == UInt8(ascii: "'") { throw Failure(message: "Use double quotes around keys.", range: singleQuoted, fix: requoted) }
-            if bytes[index] == JSONByte.comma { throw Failure(message: "Remove the extra comma.", range: index..<index + 1, fix: Self.removeComma) }
-            throw comment ?? Failure(message: "Put double quotes around this key.", range: index..<tokenEnd(), fix: quotedToken)
+            if bytes[index] == UInt8(ascii: "'") {
+                throw Failure(message: CoreStrings.text("Use double quotes around keys."), range: singleQuoted, fix: requoted)
+            }
+            if bytes[index] == JSONByte.comma {
+                throw Failure(message: CoreStrings.text("Remove the extra comma."), range: index..<index + 1, fix: Self.removeComma)
+            }
+            throw comment ?? Failure(message: CoreStrings.text("Put double quotes around this key."), range: index..<tokenEnd(), fix: quotedToken)
         }
         let keyStart = index
         let hasEscapes = try skipString()
         let hash = keyHash(keyStart + 1..<index - 1, hasEscapes: hasEscapes)
         skipWhitespace()
         guard index < bytes.count, bytes[index] == JSONByte.colon else {
-            throw Failure(message: "Add a colon and a value after this key.", range: keyStart..<keyEnd(from: keyStart))
+            throw Failure(message: CoreStrings.text("Add a colon and a value after this key."), range: keyStart..<keyEnd(from: keyStart))
         }
         index += 1
         skipWhitespace()
         guard index < bytes.count, bytes[index] != JSONByte.comma, bytes[index] != JSONByte.closeBrace else {
-            throw Failure(message: "This key has no value.", range: keyStart..<keyEnd(from: keyStart))
+            throw Failure(message: CoreStrings.text("This key has no value."), range: keyStart..<keyEnd(from: keyStart))
         }
         keys.append((hash, UInt32(records.count)))
         try parseValue(keyStart: UInt32(keyStart), keyHasEscapes: hasEscapes)
@@ -184,7 +192,8 @@ private struct JSONParser {
         depth = max(depth, stack.count)
         guard stack.count <= JSONTree.depthLimit else {
             throw Failure(
-                message: "This is nested more than \(JSONTree.depthLimit) levels deep, which is more than Bracket can read.", range: start..<start + 1)
+                message: CoreStrings.text("This is nested more than %@ levels deep, which is more than Bracket can read.", String(JSONTree.depthLimit)),
+                range: start..<start + 1)
         }
         if kind == .object { keyBases.append(keys.count) }
     }
@@ -247,20 +256,24 @@ private struct JSONParser {
                 try skipEscape()
             } else if byte < 0x20 {
                 if byte == JSONByte.newline || byte == JSONByte.carriageReturn {
-                    throw Failure(message: "This string has no closing quotation mark.", range: start..<index)
+                    throw Failure(message: CoreStrings.text("This string has no closing quotation mark."), range: start..<index)
                 }
                 throw Failure(
-                    message: byte == JSONByte.tab ? "Write a tab in a string as \\t." : "Escape control characters in strings.", range: index..<index + 1)
+                    message: byte == JSONByte.tab
+                        ? CoreStrings.text("Write a tab in a string as \\t.") : CoreStrings.text("Escape control characters in strings."),
+                    range: index..<index + 1)
             } else {
                 index += 1
             }
         }
-        throw Failure(message: "This string has no closing quotation mark.", range: start..<bytes.count)
+        throw Failure(message: CoreStrings.text("This string has no closing quotation mark."), range: start..<bytes.count)
     }
 
     private mutating func skipEscape() throws {
         let start = index
-        guard index + 1 < bytes.count else { throw Failure(message: "This string has no closing quotation mark.", range: start..<bytes.count) }
+        guard index + 1 < bytes.count else {
+            throw Failure(message: CoreStrings.text("This string has no closing quotation mark."), range: start..<bytes.count)
+        }
         switch bytes[index + 1] {
         case JSONByte.quote, JSONByte.backslash, JSONByte.slash, UInt8(ascii: "b"), UInt8(ascii: "f"), UInt8(ascii: "n"), UInt8(ascii: "r"),
             UInt8(ascii: "t"):
@@ -268,19 +281,19 @@ private struct JSONParser {
         case UInt8(ascii: "u"):
             let high = try hex4(at: index + 2, escape: start)
             index += 6
-            let unpaired = Failure(message: "This escape is half of a surrogate pair.", range: start..<start + 6)
+            func unpaired() -> Failure { Failure(message: CoreStrings.text("This escape is half of a surrogate pair."), range: start..<start + 6) }
             if (0xD800..<0xDC00).contains(high) {
                 guard index + 1 < bytes.count, bytes[index] == JSONByte.backslash, bytes[index + 1] == UInt8(ascii: "u"),
                     (0xDC00..<0xE000).contains(try hex4(at: index + 2, escape: index))
-                else { throw unpaired }
+                else { throw unpaired() }
                 index += 6
             } else if (0xDC00..<0xE000).contains(high) {
-                throw unpaired
+                throw unpaired()
             }
         default:
             var end = index + 2
             while end < bytes.count, bytes[end] & 0xC0 == 0x80 { end += 1 }
-            throw Failure(message: "JSON has no such escape. To write a backslash, use \\\\.", range: start..<end)
+            throw Failure(message: CoreStrings.text("JSON has no such escape. To write a backslash, use \\\\."), range: start..<end)
         }
     }
 
@@ -297,7 +310,8 @@ private struct JSONParser {
                 }
             }
             guard let digit else {
-                throw Failure(message: "A \\u escape needs four hexadecimal digits.", range: escape..<min(max(position, escape + 2), bytes.count))
+                throw Failure(
+                    message: CoreStrings.text("A \\u escape needs four hexadecimal digits."), range: escape..<min(max(position, escape + 2), bytes.count))
             }
             value = value << 4 | UInt32(digit)
         }
@@ -308,26 +322,30 @@ private struct JSONParser {
         let start = index
         func digit(_ offset: Int) -> Bool { offset < bytes.count && JSONByte.isDigit(bytes[offset]) }
         if bytes[index] == UInt8(ascii: "-") { index += 1 }
-        guard digit(index) else { throw Failure(message: "This isn’t a number JSON allows.", range: start..<max(tokenEnd(from: start), start + 1)) }
+        guard digit(index) else {
+            throw Failure(message: CoreStrings.text("This isn’t a number JSON allows."), range: start..<max(tokenEnd(from: start), start + 1))
+        }
         if bytes[index] == UInt8(ascii: "0") {
             index += 1
-            if digit(index) { throw Failure(message: "Numbers can’t start with a zero.", range: start..<tokenEnd(from: start), fix: withoutZeros(start)) }
+            if digit(index) {
+                throw Failure(message: CoreStrings.text("Numbers can’t start with a zero."), range: start..<tokenEnd(from: start), fix: withoutZeros(start))
+            }
         } else {
             while digit(index) { index += 1 }
         }
         if index < bytes.count, bytes[index] == UInt8(ascii: ".") {
             index += 1
-            guard digit(index) else { throw Failure(message: "Add a digit after the decimal point.", range: start..<index) }
+            guard digit(index) else { throw Failure(message: CoreStrings.text("Add a digit after the decimal point."), range: start..<index) }
             while digit(index) { index += 1 }
         }
         if index < bytes.count, bytes[index] | 0x20 == UInt8(ascii: "e") {
             index += 1
             if index < bytes.count, bytes[index] == UInt8(ascii: "+") || bytes[index] == UInt8(ascii: "-") { index += 1 }
-            guard digit(index) else { throw Failure(message: "This number’s exponent has no digits.", range: start..<index) }
+            guard digit(index) else { throw Failure(message: CoreStrings.text("This number’s exponent has no digits."), range: start..<index) }
             while digit(index) { index += 1 }
         }
         if index < bytes.count, JSONByte.isWordCharacter(bytes[index]) || bytes[index] == UInt8(ascii: ".") {
-            throw Failure(message: "This isn’t a number JSON allows.", range: start..<tokenEnd(from: start))
+            throw Failure(message: CoreStrings.text("This isn’t a number JSON allows."), range: start..<tokenEnd(from: start))
         }
     }
 
@@ -358,10 +376,10 @@ private struct JSONParser {
         guard bytes[index] == JSONByte.slash || bytes[index] == UInt8(ascii: "#") else { return nil }
         var end = index
         while end < bytes.count, bytes[end] != JSONByte.newline { end += 1 }
-        return Failure(message: "JSON doesn’t allow comments.", range: index..<end, fix: ("Remove Comment", ""))
+        return Failure(message: CoreStrings.text("JSON doesn’t allow comments."), range: index..<end, fix: (CoreStrings.text("Remove Comment"), ""))
     }
 
-    private static let removeComma = (title: "Remove Comma", text: "")
+    private static var removeComma: (title: String, text: String) { (CoreStrings.text("Remove Comma"), "") }
 
     /// The text between single quotation marks at ``index``, with them. Only up to the end of the line.
     private var singleQuoted: Range<Int> {
@@ -373,33 +391,36 @@ private struct JSONParser {
     private var requoted: (title: String, text: String)? {
         let range = singleQuoted
         guard range.count > 1, bytes[range.upperBound - 1] == UInt8(ascii: "'") else { return nil }
-        return ("Use Double Quotes", JSONText.quoted(String(decoding: bytes[range.lowerBound + 1..<range.upperBound - 1], as: UTF8.self)))
+        return (CoreStrings.text("Use Double Quotes"), JSONText.quoted(String(decoding: bytes[range.lowerBound + 1..<range.upperBound - 1], as: UTF8.self)))
     }
 
     private var quotedToken: (title: String, text: String)? {
         let range = index..<tokenEnd()
         guard range.allSatisfy({ JSONByte.isWordCharacter(bytes[$0]) || bytes[$0] == UInt8(ascii: "-") }) else { return nil }
-        return ("Add Quotes", JSONText.quoted(String(decoding: bytes[range], as: UTF8.self)))
+        return (CoreStrings.text("Add Quotes"), JSONText.quoted(String(decoding: bytes[range], as: UTF8.self)))
     }
 
     private func withoutZeros(_ start: Int) -> (title: String, text: String)? {
         let text = String(decoding: bytes[start..<tokenEnd(from: start)], as: UTF8.self)
         let digits = text.drop { $0 == "-" }.drop { $0 == "0" }
         let number = (text.hasPrefix("-") ? "-" : "") + (digits.first?.isNumber == true ? "" : "0") + digits
-        return ("Change to \(number)", number)
+        return (CoreStrings.text("Change to %@", number), number)
     }
 
     private func missingComma(isObject: Bool) -> Failure {
         if let comment { return comment }
         let byte = bytes[index]
         if byte == (isObject ? JSONByte.closeBracket : JSONByte.closeBrace) {
-            return Failure(message: isObject ? "Close this object with a brace." : "Close this array with a bracket.", range: index..<index + 1)
+            return Failure(
+                message: isObject ? CoreStrings.text("Close this object with a brace.") : CoreStrings.text("Close this array with a bracket."),
+                range: index..<index + 1)
         }
         var failure = Failure(
-            message: "Add a comma before this \(isObject ? "key" : "item").", range: index..<(byte == JSONByte.quote ? keyEnd(from: index) : tokenEnd()))
+            message: isObject ? CoreStrings.text("Add a comma before this key.") : CoreStrings.text("Add a comma before this item."),
+            range: index..<(byte == JSONByte.quote ? keyEnd(from: index) : tokenEnd()))
         var end = index
         while end > 0, JSONByte.isWhitespace(bytes[end - 1]) { end -= 1 }
-        failure.fix = Fix(title: "Add Comma", edit: TextEdit(range: end..<end, replacement: ","))
+        failure.fix = Fix(title: CoreStrings.text("Add Comma"), edit: TextEdit(range: end..<end, replacement: ","))
         return failure
     }
 
@@ -408,18 +429,21 @@ private struct JSONParser {
         let end = tokenEnd()
         let range = index..<end
         switch bytes[index] {
-        case JSONByte.comma: return Failure(message: "Remove the extra comma.", range: range, fix: Self.removeComma)
-        case UInt8(ascii: "'"): return Failure(message: "Use double quotes around strings.", range: singleQuoted, fix: requoted)
-        case JSONByte.closeBrace, JSONByte.closeBracket: return Failure(message: "This closes something that isn’t open.", range: range)
-        case UInt8(ascii: "+"), UInt8(ascii: "."): return Failure(message: "This isn’t a number JSON allows.", range: range)
+        case JSONByte.comma: return Failure(message: CoreStrings.text("Remove the extra comma."), range: range, fix: Self.removeComma)
+        case UInt8(ascii: "'"): return Failure(message: CoreStrings.text("Use double quotes around strings."), range: singleQuoted, fix: requoted)
+        case JSONByte.closeBrace, JSONByte.closeBracket: return Failure(message: CoreStrings.text("This closes something that isn’t open."), range: range)
+        case UInt8(ascii: "+"), UInt8(ascii: "."): return Failure(message: CoreStrings.text("This isn’t a number JSON allows."), range: range)
         default: break
         }
         switch String(decoding: bytes[range], as: UTF8.self) {
-        case "True", "TRUE": return Failure(message: "Write true in lowercase.", range: range, fix: ("Change to true", "true"))
-        case "False", "FALSE": return Failure(message: "Write false in lowercase.", range: range, fix: ("Change to false", "false"))
-        case "None", "nil", "NULL", "Null", "undefined": return Failure(message: "Use null for no value.", range: range, fix: ("Change to null", "null"))
-        case "NaN", "Infinity": return Failure(message: "JSON has no NaN or infinity.", range: range)
-        default: return Failure(message: "Put double quotes around text.", range: range, fix: quotedToken)
+        case "True", "TRUE":
+            return Failure(message: CoreStrings.text("Write true in lowercase."), range: range, fix: (CoreStrings.text("Change to true"), "true"))
+        case "False", "FALSE":
+            return Failure(message: CoreStrings.text("Write false in lowercase."), range: range, fix: (CoreStrings.text("Change to false"), "false"))
+        case "None", "nil", "NULL", "Null", "undefined":
+            return Failure(message: CoreStrings.text("Use null for no value."), range: range, fix: (CoreStrings.text("Change to null"), "null"))
+        case "NaN", "Infinity": return Failure(message: CoreStrings.text("JSON has no NaN or infinity."), range: range)
+        default: return Failure(message: CoreStrings.text("Put double quotes around text."), range: range, fix: quotedToken)
         }
     }
 }

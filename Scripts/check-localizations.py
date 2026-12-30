@@ -67,6 +67,40 @@ def check_literal_coverage(strings):
     assert not missing, f"Missing directly referenced keys: {sorted(missing)}"
     print(f"{len(keys)} directly referenced literal keys covered (heuristic; Xcode extraction still required)")
 
+def check_core_diagnostics():
+    folder = ROOT / "BracketCore/Sources/BracketCore"
+    quoted = r'"(?:[^"\\]|\\.)*"'
+    record = re.compile(rf"^({quoted}) = ({quoted});$")
+    diagnostics = {}
+    for lang in ("en", *LANGUAGES):
+        path = folder / "Resources" / f"{lang}.lproj" / "Diagnostics.strings"
+        table = {}
+        for line in path.read_text().splitlines():
+            if not line or line.startswith("//"):
+                continue
+            match = record.fullmatch(line)
+            assert match, (lang, line)
+            key, value = (json.loads(part) for part in match.groups())
+            assert key not in table, (lang, key, "duplicate")
+            assert signature(key) == signature(value), (lang, key, "format")
+            assert value or not key.strip(), (lang, key, "empty")
+            table[key] = value
+        diagnostics[lang] = table
+    # The package uses English keys as text fallbacks, not special identifiers.
+    source = diagnostics["en"]
+    assert all(key == value for key, value in source.items())
+    for lang, table in diagnostics.items():
+        assert table.keys() == source.keys(), (lang, "missing or extra diagnostic keys")
+    keys = {" ", ", "}
+    pattern = re.compile(
+        rf'CoreStrings\.(?:text|message)\(\s*(?:[^"]*?\?\s*)?({quoted})(?:\s*:\s*({quoted}))?'
+    )
+    for name in ("JSONParser.swift", "ProblemTranslator.swift"):
+        for match in pattern.finditer((folder / name).read_text()):
+            keys.update(json.loads(part) for part in match.groups() if part)
+    assert keys == source.keys(), (keys - source.keys(), source.keys() - keys)
+    print(f"{len(keys)} package diagnostic templates and separators in all five languages")
+
 def check_metadata():
     for locale in ("es-ES", "de-DE", "fr-FR", "ja", "zh-Hans"):
         text = (ROOT / "docs/app-store-localizations" / f"{locale}.md").read_text()
@@ -85,4 +119,5 @@ def check_metadata():
 strings = check_catalog(ROOT / "Bracket/Localizable.xcstrings")
 check_catalog(ROOT / "ViewJSON/InfoPlist.xcstrings")
 check_literal_coverage(strings)
+check_core_diagnostics()
 check_metadata()

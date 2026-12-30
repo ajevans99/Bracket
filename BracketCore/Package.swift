@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "BracketCore",
+    defaultLocalization: "en",
     platforms: [.macOS("27.0"), .iOS("27.0"), .visionOS("27.0")],
     products: [
         .library(name: "BracketCore", targets: ["BracketCore"])
@@ -20,7 +21,8 @@ let package = Package(
                 .product(name: "OrderedJSON", package: "swift-json-schema"),
                 .product(name: "JSONSchema", package: "swift-json-schema"),
                 .product(name: "OrderedCollections", package: "swift-collections"),
-            ]
+            ],
+            resources: [.process("Resources")]
         ),
         .testTarget(
             name: "BracketCoreTests",
