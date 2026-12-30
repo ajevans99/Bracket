@@ -170,7 +170,7 @@ private struct StatusLabel: View {
     }
 
     private var problems: String {
-        session.issueCount == 1 ? String(localized: "1 problem") : String(localized: "\(session.issueCount.formatted()) problems")
+        String(localized: "\(session.issueCount) problems")
     }
 
     private var validity: String {
